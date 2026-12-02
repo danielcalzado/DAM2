@@ -23,7 +23,7 @@ public class Simulacro {
         Connection con = null;
         try {
             con = DriverManager.getConnection(
-                    "jdbc:mysql://localhost/carreras", "root", "");
+                    "jdbc:mysql://192.168.50.229/carreras", "root", "");
             Statement sentencia = con.createStatement();
             ResultSet resul = null;
            boolean continuar = true;
