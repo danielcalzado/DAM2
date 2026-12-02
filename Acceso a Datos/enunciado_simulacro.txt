@@ -1,0 +1,10 @@
+Se generará una clase principal desde la que se realicen las llamadas a los métodos que nos permitan:
+
+    Mostrar y pedir información sobre las tablas de la base de datos, mostrando el tipo de elemento (TABLA o VISTA), el catálogo al que pertenece y el nombre del mismo. (1P)
+    Mostrar de todos los registros de carreras el identificador, nombre, fecha, kilómetros y máximo de participantes en formato tabla, en ese orden. (1,5P)
+    Mostrar de todos los registros de las inscripciones de las carreras el identificador del participante, nombre, fecha de nacimiento, categoría, dorsal y nombre de la carrera, en ese orden y todo en mayúsculas, independientemente de como esté escrito en la base de datos. (1,5P)
+    Mostrar la información de un participante inscrito, pasando el código de la inscripción por parámetro. (1,5P)
+    Insertar una carrera cuyos valores se pasan como parámetros después de leerlos por consola. (1,5P)
+    Borrar una carrera pasando por parámetro su nombre. Si hay inscritos no se podrá borrar y se avisará de ello. (1,5P)
+    Actualizar la fecha de una carrera, leyendo la nueva fecha por pantalla. (1,5P)
+    Elabora un proyecto  el cual será enviado para evaluar, que resuelva los puntos anteriormente mencionados. (1,5P)
