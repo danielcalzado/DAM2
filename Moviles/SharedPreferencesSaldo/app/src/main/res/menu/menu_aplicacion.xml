@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/itemUltimoMovimiento"
+        android:title="Recuperar último movimiento"/>
+    <item
+        android:id="@+id/itemSaldoACero"
+        android:title="Poner saldo a 0"/>
+</menu>
