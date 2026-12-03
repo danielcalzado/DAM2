@@ -114,7 +114,12 @@ else:
 #lo guarde en un diccionario. 
 #Después debe mostrar por pantalla el mensaje <nombre> tiene <edad> años, vive en <dirección> 
 #y su número de teléfono es <teléfono>.
-
+persona = {}
+persona["nombre"] = input("Nombre: ")
+persona["edad"] = input("Edad: ")
+persona["dirección"] = input("Dir: ")
+persona["telefono"] = input("tlf: ")
+printf(f"{persona["nombre"]} tiene {persona["edad"]} años, vive en {persona["dirección"]} y su tlf es: {persona["telefono"]}")
 
 
 
@@ -123,6 +128,8 @@ else:
 #pregunte al usuario por una fruta, un número de kilos y muestre por pantalla el precio 
 #de ese número de kilos de fruta. Si la fruta no está en el diccionario debe mostrar un 
 #mensaje informando de ello.
+frutas = {'Plátano':1.35,'Manzana':0.8,'Pera':0.85}
+fruta = input('Fruta: ').lower
 
 
 
@@ -133,6 +140,7 @@ else:
 #los créditos de cada asignatura en el formato <asignatura> tiene <créditos> créditos, 
 #donde <asignatura> es cada una de las asignaturas del curso, y <créditos> son sus créditos. 
 #Al final debe mostrar también el número total de créditos del curso.
+asignaturas = {"Matematicas":6, "Física":4, "Química":5}
 
 
 

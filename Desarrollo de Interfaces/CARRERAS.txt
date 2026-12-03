@@ -1,0 +1,2373 @@
+//Abre Visual Studio y crea un proyecto nuevo: Aplicación de Windows Forms //(C#, .NET 6/7/8/9 o .NET Framework).
+
+//Abre el archivo Program.cs del proyecto.
+
+//Borra todo su contenido y pega el código completo de abajo.
+
+//Pulsa F5 (o Iniciar).
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace ApexHorizon12
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new RacingForm());
+        }
+    }
+
+    // =========================================================================
+    // SINTETIZADOR DE AUDIO PROCEDURAL EN MEMORIA (WAV PCM 16-BIT + WINMM.DLL)
+    // =========================================================================
+    internal static class SoundSynth
+    {
+        [DllImport("winmm.dll", SetLastError = true)]
+        private static extern bool PlaySound(IntPtr pszSound, IntPtr hmod, uint fdwSound);
+
+        private const uint SND_ASYNC = 0x0001;
+        private const uint SND_NODEFAULT = 0x0002;
+        private const uint SND_MEMORY = 0x0004;
+
+        private static readonly Dictionary<string, GCHandle> _handles = new Dictionary<string, GCHandle>();
+        private static readonly Dictionary<string, IntPtr> _ptrs = new Dictionary<string, IntPtr>();
+
+        public static void Init()
+        {
+            Register("beep", BuildWav(0.14f, (t, d) =>
+            {
+                float env = 1f - t / d;
+                return (float)Math.Sin(2 * Math.PI * 520f * t) * env * 0.28f;
+            }));
+
+            Register("go", BuildWav(0.32f, (t, d) =>
+            {
+                float env = 1f - t / d;
+                return ((float)Math.Sin(2 * Math.PI * 880f * t) + (float)Math.Sin(2 * Math.PI * 1320f * t) * 0.4f) * env * 0.25f;
+            }));
+
+            Register("boost", BuildWav(0.28f, (t, d) =>
+            {
+                float freq = 220f + 780f * (t / d);
+                float env = (float)Math.Sin(Math.PI * (t / d));
+                float saw = 2f * ((t * freq) - (float)Math.Floor(0.5f + t * freq));
+                return saw * env * 0.26f;
+            }));
+
+            Register("crash", BuildWav(0.18f, (t, d) =>
+            {
+                float env = (float)Math.Pow(1f - t / d, 1.7);
+                float noise = (float)(SinHash(t * 8191f) * 2.0 - 1.0);
+                float thud = (float)Math.Sin(2 * Math.PI * (120f - 70f * (t / d)) * t);
+                return (noise * 0.55f + thud * 0.45f) * env * 0.42f;
+            }));
+
+            Register("emp", BuildWav(0.36f, (t, d) =>
+            {
+                float env = 1f - t / d;
+                float freq = 900f - 760f * (t / d);
+                return (float)Math.Sign(Math.Sin(2 * Math.PI * freq * t)) * env * 0.28f;
+            }));
+
+            Register("lap", BuildWav(0.26f, (t, d) =>
+            {
+                float freq = t < d * 0.5f ? 659.25f : 987.77f;
+                float env = 1f - (t / d) * 0.65f;
+                return (float)Math.Sin(2 * Math.PI * freq * t) * env * 0.26f;
+            }));
+
+            Register("elim", BuildWav(0.34f, (t, d) =>
+            {
+                float freq = 340f - 220f * (t / d);
+                float env = 1f - t / d;
+                return (float)Math.Sign(Math.Sin(2 * Math.PI * freq * t)) * env * 0.26f;
+            }));
+
+            Register("finish", BuildWav(0.55f, (t, d) =>
+            {
+                float p = t / d;
+                float freq = p < 0.33f ? 523.25f : (p < 0.66f ? 659.25f : 1046.5f);
+                float env = 1f - p * 0.5f;
+                return (float)Math.Sin(2 * Math.PI * freq * t) * env * 0.28f;
+            }));
+        }
+
+        private static double SinHash(float x)
+        {
+            double s = Math.Sin(x * 12.9898) * 43758.5453;
+            return s - Math.Floor(s);
+        }
+
+        private static void Register(string key, byte[] wav)
+        {
+            GCHandle h = GCHandle.Alloc(wav, GCHandleType.Pinned);
+            _handles[key] = h;
+            _ptrs[key] = h.AddrOfPinnedObject();
+        }
+
+        public static void Play(string key)
+        {
+            if (!_ptrs.TryGetValue(key, out IntPtr ptr)) return;
+            try { PlaySound(ptr, IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT); } catch { }
+        }
+
+        public static void Dispose()
+        {
+            try { PlaySound(IntPtr.Zero, IntPtr.Zero, 0); } catch { }
+            foreach (var h in _handles.Values)
+                if (h.IsAllocated) h.Free();
+            _handles.Clear();
+            _ptrs.Clear();
+        }
+
+        private static byte[] BuildWav(float durationSec, Func<float, float, float> fn)
+        {
+            const int sampleRate = 22050;
+            int count = (int)(sampleRate * durationSec);
+            using (var ms = new MemoryStream(44 + count * 2))
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write(new[] { 'R', 'I', 'F', 'F' });
+                bw.Write(36 + count * 2);
+                bw.Write(new[] { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' });
+                bw.Write(16);
+                bw.Write((short)1);
+                bw.Write((short)1);
+                bw.Write(sampleRate);
+                bw.Write(sampleRate * 2);
+                bw.Write((short)2);
+                bw.Write((short)16);
+                bw.Write(new[] { 'd', 'a', 't', 'a' });
+                bw.Write(count * 2);
+
+                for (int i = 0; i < count; i++)
+                {
+                    float s = fn(i / (float)sampleRate, durationSec);
+                    if (s > 1f) s = 1f;
+                    if (s < -1f) s = -1f;
+                    bw.Write((short)(s * 32767));
+                }
+                return ms.ToArray();
+            }
+        }
+    }
+
+    // =========================================================================
+    // MODOS DE JUEGO, CIRCUITOS, COCHES Y DATOS DE PISTA PSEUDO-3D
+    // =========================================================================
+    internal enum RaceMode : byte { GrandPrix = 0, Elimination = 1, ChaosTurbo = 2 }
+    internal enum TrackId : byte { NeoTokyo = 0, SolarCanyon = 1, AlpineSummit = 2 }
+    internal enum CarClass : byte { ApexGT = 0, HyperionV12 = 1, DriftSpecR = 2 }
+    internal enum RacePhase : byte { Countdown = 0, Racing = 1, Finished = 2 }
+    internal enum PropKind : byte { None = 0, NeonPillar = 1, PalmOrPine = 2, ArchSign = 3, Rock = 4 }
+
+    internal struct CarSpecs
+    {
+        public string Name;
+        public string Tagline;
+        public float MaxSpeed;
+        public float Accel;
+        public float Handling;
+        public float NitroRate;
+        public Color PrimaryColor;
+    }
+
+    internal static class GameCatalog
+    {
+        public static readonly string[] ModeNames = { "GRAN PREMIO (3 VUELTAS)", "ELIMINACIÓN (ÚLTIMO CADA 20s)", "CAOS TURBO (NITRO + PULSO EMP)" };
+        public static readonly string[] TrackNames = { "NEO-TOKYO (CYBERPUNK)", "CAÑÓN SOLAR (DESIERTO)", "CUMBRE ALPINA (MONTAÑA)" };
+
+        public static readonly CarSpecs[] Cars =
+        {
+            new CarSpecs { Name = "APEX GT", Tagline = "Equilibrado  |  320 KM/H", MaxSpeed = 12800f, Accel = 5400f, Handling = 1.00f, NitroRate = 1.00f, PrimaryColor = Color.FromArgb(0, 215, 255) },
+            new CarSpecs { Name = "HYPERION V12", Tagline = "Velocidad Punta  |  345 KM/H", MaxSpeed = 13800f, Accel = 4900f, Handling = 0.84f, NitroRate = 0.90f, PrimaryColor = Color.FromArgb(255, 55, 75) },
+            new CarSpecs { Name = "DRIFT SPEC-R", Tagline = "Agarre + Turbo  |  315 KM/H", MaxSpeed = 12400f, Accel = 5900f, Handling = 1.24f, NitroRate = 1.35f, PrimaryColor = Color.FromArgb(255, 195, 0) }
+        };
+
+        public static readonly Color[] BotPalette =
+        {
+            Color.FromArgb(0, 215, 255), Color.FromArgb(255, 65, 85), Color.FromArgb(255, 190, 20),
+            Color.FromArgb(165, 85, 255), Color.FromArgb(255, 115, 30), Color.FromArgb(40, 225, 130),
+            Color.FromArgb(255, 60, 185), Color.FromArgb(95, 165, 255), Color.FromArgb(230, 235, 245),
+            Color.FromArgb(220, 45, 45), Color.FromArgb(50, 235, 215), Color.FromArgb(190, 255, 55)
+        };
+
+        public static readonly string[] BotNames =
+        {
+            "PILOTO 1", "VORTEX", "KIRA-9", "NOVA", "DRIFTER", "BLAZE",
+            "SPECTRE", "TITAN", "FALCON", "ZERO-X", "VALKYRIE", "OMEGA"
+        };
+    }
+
+    internal sealed class TrackSegment
+    {
+        public int Index;
+        public float P1Z, P2Z;
+        public float P1Y, P2Y;
+        public float Curve;
+        public bool LightStripe;
+        public bool IsStartLine;
+        public bool HasBoostPad;
+        public float BoostPadX;
+        public PropKind LeftProp, RightProp;
+
+        // Proyección por fotograma
+        public bool Visible;
+        public float Sx1, Sy1, Sw1, Scale1;
+        public float Sx2, Sy2, Sw2, Scale2;
+        public float ClipY;
+    }
+
+    internal sealed class TrackData
+    {
+        public const float SegmentLength = 200f;
+        public const float RoadWidth = 1050f;
+
+        public TrackId Id;
+        public List<TrackSegment> Segments = new List<TrackSegment>();
+        public PointF[] MinimapPoints;
+        public float TrackLength => Segments.Count * SegmentLength;
+
+        public Color SkyTop, SkyBottom, HorizonGlow, MountainColor;
+        public Color GrassLight, GrassDark, RoadLight, RoadDark, RumbleLight, RumbleDark, LaneColor;
+    }
+
+    internal static class TrackBuilder
+    {
+        public static TrackData Build(TrackId id, RaceMode mode)
+        {
+            var t = new TrackData { Id = id };
+
+            if (id == TrackId.NeoTokyo)
+            {
+                t.SkyTop = Color.FromArgb(8, 10, 28);
+                t.SkyBottom = Color.FromArgb(52, 16, 78);
+                t.HorizonGlow = Color.FromArgb(255, 45, 165);
+                t.MountainColor = Color.FromArgb(22, 18, 48);
+                t.GrassLight = Color.FromArgb(16, 20, 38);
+                t.GrassDark = Color.FromArgb(12, 15, 30);
+                t.RoadLight = Color.FromArgb(44, 46, 58);
+                t.RoadDark = Color.FromArgb(38, 40, 52);
+                t.RumbleLight = Color.FromArgb(0, 235, 255);
+                t.RumbleDark = Color.FromArgb(235, 30, 145);
+                t.LaneColor = Color.FromArgb(150, 0, 240, 255);
+
+                AddSection(t, 45, 0f, 0f);
+                AddSection(t, 55, 2.4f, 16f);
+                AddSection(t, 35, 0f, -12f);
+                AddSection(t, 65, -3.4f, 22f);
+                AddSection(t, 45, 3.8f, -18f);
+                AddSection(t, 50, 0f, 10f);
+                AddSection(t, 70, -2.6f, -20f);
+                AddSection(t, 60, 4.2f, 8f);
+                AddSection(t, 45, -1.8f, -6f);
+                AddSection(t, 40, 0f, 0f);
+            }
+            else if (id == TrackId.SolarCanyon)
+            {
+                t.SkyTop = Color.FromArgb(38, 20, 54);
+                t.SkyBottom = Color.FromArgb(235, 110, 45);
+                t.HorizonGlow = Color.FromArgb(255, 210, 75);
+                t.MountainColor = Color.FromArgb(98, 42, 34);
+                t.GrassLight = Color.FromArgb(175, 112, 56);
+                t.GrassDark = Color.FromArgb(155, 96, 46);
+                t.RoadLight = Color.FromArgb(66, 62, 60);
+                t.RoadDark = Color.FromArgb(58, 54, 52);
+                t.RumbleLight = Color.FromArgb(245, 75, 35);
+                t.RumbleDark = Color.FromArgb(245, 235, 215);
+                t.LaneColor = Color.FromArgb(170, 255, 210, 80);
+
+                AddSection(t, 40, 0f, 10f);
+                AddSection(t, 60, -3.2f, 38f);
+                AddSection(t, 50, 2.5f, -40f);
+                AddSection(t, 55, 4.6f, 28f);
+                AddSection(t, 45, -4.4f, -32f);
+                AddSection(t, 60, 1.5f, 35f);
+                AddSection(t, 65, -3.5f, -35f);
+                AddSection(t, 55, 3.0f, 16f);
+                AddSection(t, 50, 0f, -20f);
+            }
+            else // AlpineSummit
+            {
+                t.SkyTop = Color.FromArgb(22, 58, 108);
+                t.SkyBottom = Color.FromArgb(145, 205, 245);
+                t.HorizonGlow = Color.FromArgb(230, 248, 255);
+                t.MountainColor = Color.FromArgb(55, 78, 105);
+                t.GrassLight = Color.FromArgb(205, 224, 238);
+                t.GrassDark = Color.FromArgb(182, 204, 222);
+                t.RoadLight = Color.FromArgb(58, 64, 74);
+                t.RoadDark = Color.FromArgb(50, 56, 66);
+                t.RumbleLight = Color.FromArgb(225, 35, 45);
+                t.RumbleDark = Color.FromArgb(245, 248, 255);
+                t.LaneColor = Color.FromArgb(180, 255, 255, 255);
+
+                AddSection(t, 38, 0f, 0f);
+                AddSection(t, 50, 4.0f, 32f);
+                AddSection(t, 45, -4.5f, 22f);
+                AddSection(t, 40, 3.6f, -36f);
+                AddSection(t, 60, -2.8f, 26f);
+                AddSection(t, 55, 4.8f, -28f);
+                AddSection(t, 45, -3.8f, 24f);
+                AddSection(t, 55, 2.2f, -30f);
+                AddSection(t, 42, -1.6f, -10f);
+            }
+
+            // Cerrar suavemente la elevación del circuito para que el bucle sea continuo
+            int total = t.Segments.Count;
+            float endY = t.Segments[total - 1].P2Y;
+            for (int i = 0; i < total; i++)
+            {
+                float ratio1 = i / (float)total;
+                float ratio2 = (i + 1) / (float)total;
+                t.Segments[i].P1Y -= endY * ratio1;
+                t.Segments[i].P2Y -= endY * ratio2;
+            }
+
+            // Decoración lateral, línea de meta y paneles Turbo
+            int boostInterval = mode == RaceMode.ChaosTurbo ? 34 : 68;
+            for (int i = 0; i < total; i++)
+            {
+                var seg = t.Segments[i];
+                seg.LightStripe = ((i / 3) % 2) == 0;
+                seg.IsStartLine = (i >= 1 && i <= 4);
+
+                if (i > 20 && i % boostInterval == 0)
+                {
+                    seg.HasBoostPad = true;
+                    seg.BoostPadX = ((i / boostInterval) % 3 - 1) * 0.55f;
+                }
+
+                if (i % 24 == 0)
+                {
+                    seg.LeftProp = PropKind.ArchSign;
+                }
+                else if (i % 7 == 0)
+                {
+                    PropKind pk = id == TrackId.NeoTokyo ? PropKind.NeonPillar : (id == TrackId.SolarCanyon ? PropKind.Rock : PropKind.PalmOrPine);
+                    seg.LeftProp = pk;
+                    seg.RightProp = pk;
+                }
+            }
+
+            BuildMinimapGeometry(t);
+            return t;
+        }
+
+        private static void AddSection(TrackData t, int count, float targetCurve, float hillHeight)
+        {
+            float startY = t.Segments.Count > 0 ? t.Segments[t.Segments.Count - 1].P2Y : 0f;
+            float endY = startY + hillHeight * 45f;
+            for (int i = 0; i < count; i++)
+            {
+                int idx = t.Segments.Count;
+                float t1 = i / (float)count;
+                float t2 = (i + 1) / (float)count;
+                float ease1 = (float)(0.5 - 0.5 * Math.Cos(t1 * Math.PI));
+                float ease2 = (float)(0.5 - 0.5 * Math.Cos(t2 * Math.PI));
+                float curveEnvelope = (float)Math.Sin(t1 * Math.PI);
+
+                t.Segments.Add(new TrackSegment
+                {
+                    Index = idx,
+                    P1Z = idx * TrackData.SegmentLength,
+                    P2Z = (idx + 1) * TrackData.SegmentLength,
+                    P1Y = startY + (endY - startY) * ease1,
+                    P2Y = startY + (endY - startY) * ease2,
+                    Curve = targetCurve * curveEnvelope
+                });
+            }
+        }
+
+        private static void BuildMinimapGeometry(TrackData t)
+        {
+            int n = t.Segments.Count;
+            var raw = new PointF[n];
+            float x = 0f, y = 0f, angle = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                raw[i] = new PointF(x, y);
+                angle += t.Segments[i].Curve * 0.0115f;
+                x += (float)Math.Cos(angle);
+                y += (float)Math.Sin(angle);
+            }
+
+            // Cerrar el bucle suavemente y normalizar a [0..1]
+            float dx = x - raw[0].X, dy = y - raw[0].Y;
+            float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
+            for (int i = 0; i < n; i++)
+            {
+                float r = i / (float)n;
+                float px = raw[i].X - dx * r;
+                float py = raw[i].Y - dy * r;
+                raw[i] = new PointF(px, py);
+                if (px < minX) minX = px; if (px > maxX) maxX = px;
+                if (py < minY) minY = py; if (py > maxY) maxY = py;
+            }
+
+            float span = Math.Max(1f, Math.Max(maxX - minX, maxY - minY));
+            float offX = (span - (maxX - minX)) * 0.5f;
+            float offY = (span - (maxY - minY)) * 0.5f;
+            t.MinimapPoints = new PointF[n];
+            for (int i = 0; i < n; i++)
+                t.MinimapPoints[i] = new PointF((raw[i].X - minX + offX) / span, (raw[i].Y - minY + offY) / span);
+        }
+    }
+
+    // =========================================================================
+    // PILOTO (JUGADOR HUMANO O BOT IA)
+    // =========================================================================
+    internal sealed class Racer
+    {
+        public int SlotId;
+        public string Name;
+        public bool IsBot;
+        public bool Alive = true;
+        public bool Finished;
+        public float FinishTime;
+        public CarClass CarClass;
+        public Color BodyColor;
+
+        // Estado físico en pista
+        public float Z;       // Distancia total recorrida
+        public float X;       // Carril [-1.0 .. 1.0] en asfalto, hasta ±2.0 fuera
+        public float TargetZ, TargetX;
+        public float Speed;
+        public float Steer;   // [-1 .. 1] para inclinar el sprite del coche
+        public float Nitro = 100f;
+        public float EmpCharge = 100f;
+        public float StunTimer;
+        public float BoostPadCooldown;
+        public bool Drifting;
+        public bool Boosting;
+        public int LastLap = 1;
+        public int Rank = 1;
+
+        // Parámetros de personalidad para Bots IA
+        public float BotSkill;
+        public float BotLaneTarget;
+        public float BotDecisionTimer;
+    }
+
+    // =========================================================================
+    // CAPA DE RED MULTIJUGADOR TCP (HOST + CLIENTE, HASTA 12 PILOTOS)
+    // =========================================================================
+    internal enum NetRole { Solo, Host, Client }
+
+    internal enum PacketType : byte
+    {
+        Welcome = 1,
+        JoinInfo = 2,
+        ClientState = 3,
+        RaceSnapshot = 4,
+        RaceConfig = 5,
+        FxEvent = 6,
+        PeerConnected = 100,
+        PeerDisconnected = 101
+    }
+
+    internal struct NetPacket
+    {
+        public int PeerId;
+        public PacketType Type;
+        public byte[] Payload;
+    }
+
+    internal sealed class NetSession : IDisposable
+    {
+        private sealed class Peer
+        {
+            public int Id;
+            public TcpClient Client;
+            public NetworkStream Stream;
+            public readonly object SendLock = new object();
+        }
+
+        public NetRole Role { get; private set; } = NetRole.Solo;
+        public int LocalSlot { get; set; } = 0;
+        public string AddressDisplay { get; private set; } = "";
+        public int PeerCount => _peers.Count;
+
+        public readonly ConcurrentQueue<NetPacket> Inbox = new ConcurrentQueue<NetPacket>();
+
+        private TcpListener _listener;
+        private readonly ConcurrentDictionary<int, Peer> _peers = new ConcurrentDictionary<int, Peer>();
+        private Peer _serverPeer;
+        private CancellationTokenSource _cts;
+        private int _nextPeerId = 1;
+
+        public void StartHost(int port)
+        {
+            Stop();
+            _cts = new CancellationTokenSource();
+            Role = NetRole.Host;
+            LocalSlot = 0;
+            _nextPeerId = 1;
+            AddressDisplay = $"{GetLocalIPv4()}:{port}";
+
+            _listener = new TcpListener(IPAddress.Any, port);
+            _listener.Start();
+            Task.Run(() => AcceptLoopAsync(_cts.Token));
+        }
+
+        public void ConnectClient(string host, int port)
+        {
+            Stop();
+            _cts = new CancellationTokenSource();
+            var tcp = new TcpClient { NoDelay = true };
+            if (!tcp.ConnectAsync(host, port).Wait(3500))
+            {
+                tcp.Close();
+                throw new Exception("Tiempo de espera agotado al conectar con el Host.");
+            }
+            Role = NetRole.Client;
+            LocalSlot = -1;
+            AddressDisplay = $"{host}:{port}";
+            _serverPeer = new Peer { Id = 0, Client = tcp, Stream = tcp.GetStream() };
+            Task.Run(() => ReadLoopAsync(_serverPeer, _cts.Token));
+        }
+
+        public void Stop()
+        {
+            try { _cts?.Cancel(); } catch { }
+            try { _listener?.Stop(); } catch { }
+            _listener = null;
+
+            foreach (var kv in _peers) try { kv.Value.Client.Close(); } catch { }
+            _peers.Clear();
+
+            if (_serverPeer != null) { try { _serverPeer.Client.Close(); } catch { } _serverPeer = null; }
+            while (Inbox.TryDequeue(out _)) { }
+            Role = NetRole.Solo;
+            LocalSlot = 0;
+            AddressDisplay = "";
+        }
+
+        private async Task AcceptLoopAsync(CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    TcpClient tcp = await _listener.AcceptTcpClientAsync();
+                    if (_peers.Count >= 11) { tcp.Close(); continue; }
+                    tcp.NoDelay = true;
+                    int id = Interlocked.Increment(ref _nextPeerId) - 1;
+                    var peer = new Peer { Id = id, Client = tcp, Stream = tcp.GetStream() };
+                    _peers[id] = peer;
+                    Inbox.Enqueue(new NetPacket { PeerId = id, Type = PacketType.PeerConnected });
+                    _ = Task.Run(() => ReadLoopAsync(peer, ct));
+                }
+                catch { if (ct.IsCancellationRequested) break; }
+            }
+        }
+
+        private async Task ReadLoopAsync(Peer peer, CancellationToken ct)
+        {
+            byte[] header = new byte[5];
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    if (!await ReadExactAsync(peer.Stream, header, 5, ct)) break;
+                    int len = BitConverter.ToInt32(header, 0);
+                    PacketType type = (PacketType)header[4];
+                    if (len < 0 || len > 256 * 1024) break;
+                    byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
+                    if (len > 0 && !await ReadExactAsync(peer.Stream, payload, len, ct)) break;
+                    Inbox.Enqueue(new NetPacket { PeerId = peer.Id, Type = type, Payload = payload });
+                }
+            }
+            catch { }
+            finally
+            {
+                try { peer.Client.Close(); } catch { }
+                if (Role == NetRole.Host) _peers.TryRemove(peer.Id, out _);
+                Inbox.Enqueue(new NetPacket { PeerId = peer.Id, Type = PacketType.PeerDisconnected });
+            }
+        }
+
+        private static async Task<bool> ReadExactAsync(NetworkStream s, byte[] buf, int count, CancellationToken ct)
+        {
+            int off = 0;
+            while (off < count)
+            {
+                int r = await s.ReadAsync(buf, off, count - off, ct);
+                if (r == 0) return false;
+                off += r;
+            }
+            return true;
+        }
+
+        public static byte[] BuildBytes(Action<BinaryWriter> w)
+        {
+            using (var ms = new MemoryStream(256))
+            using (var bw = new BinaryWriter(ms)) { w(bw); return ms.ToArray(); }
+        }
+
+        public void Broadcast(PacketType type, byte[] payload)
+        {
+            if (Role != NetRole.Host) return;
+            foreach (var p in _peers.Values) SendToPeer(p, type, payload);
+        }
+
+        public void SendToClient(int peerId, PacketType type, byte[] payload)
+        {
+            if (Role == NetRole.Host && _peers.TryGetValue(peerId, out var p)) SendToPeer(p, type, payload);
+        }
+
+        public void SendToServer(PacketType type, byte[] payload)
+        {
+            if (Role == NetRole.Client && _serverPeer != null) SendToPeer(_serverPeer, type, payload);
+        }
+
+        private static void SendToPeer(Peer p, PacketType type, byte[] payload)
+        {
+            int len = payload?.Length ?? 0;
+            byte[] frame = new byte[5 + len];
+            Buffer.BlockCopy(BitConverter.GetBytes(len), 0, frame, 0, 4);
+            frame[4] = (byte)type;
+            if (len > 0) Buffer.BlockCopy(payload, 0, frame, 5, len);
+            try { lock (p.SendLock) { p.Stream.Write(frame, 0, frame.Length); } } catch { }
+        }
+
+        public static string GetLocalIPv4()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    foreach (var ip in ni.GetIPProperties().UnicastAddresses)
+                        if (ip.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip.Address))
+                            return ip.Address.ToString();
+                }
+            }
+            catch { }
+            return "127.0.0.1";
+        }
+
+        public void Dispose() => Stop();
+    }
+
+    // =========================================================================
+    // DIÁLOGO PARA UNIRSE A CARRERA ONLINE
+    // =========================================================================
+    internal sealed class ConnectDialog : Form
+    {
+        public string HostIp => _txtIp.Text.Trim();
+        public int Port => int.TryParse(_txtPort.Text.Trim(), out int p) ? p : 7778;
+        public string PlayerName => string.IsNullOrWhiteSpace(_txtName.Text) ? "PILOTO" : _txtName.Text.Trim().ToUpperInvariant();
+
+        private readonly TextBox _txtIp, _txtPort, _txtName;
+
+        public ConnectDialog(string defaultName)
+        {
+            Text = "Unirse a Carrera Online (12 Pilotos)";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false; MinimizeBox = false;
+            ClientSize = new Size(360, 215);
+            BackColor = Color.FromArgb(16, 20, 32);
+            ForeColor = Color.White;
+            Font = new Font("Consolas", 10, FontStyle.Bold);
+
+            var l1 = new Label { Text = "Tu nombre de piloto:", Left = 16, Top = 14, Width = 320 };
+            _txtName = new TextBox { Text = defaultName, MaxLength = 12, Left = 16, Top = 36, Width = 326, BackColor = Color.FromArgb(28, 34, 48), ForeColor = Color.Gold };
+
+            var l2 = new Label { Text = "IP del Host (LAN / Tailscale / 127.0.0.1):", Left = 16, Top = 74, Width = 240 };
+            _txtIp = new TextBox { Text = "127.0.0.1", Left = 16, Top = 96, Width = 230, BackColor = Color.FromArgb(28, 34, 48), ForeColor = Color.Cyan };
+
+            var l3 = new Label { Text = "Puerto:", Left = 258, Top = 74, Width = 84 };
+            _txtPort = new TextBox { Text = "7778", Left = 258, Top = 96, Width = 84, BackColor = Color.FromArgb(28, 34, 48), ForeColor = Color.Cyan };
+
+            var btnOk = new Button { Text = "UNIRSE A PISTA", DialogResult = DialogResult.OK, Left = 16, Top = 152, Width = 156, Height = 40, BackColor = Color.FromArgb(0, 145, 175), FlatStyle = FlatStyle.Flat };
+            var btnCancel = new Button { Text = "CANCELAR", DialogResult = DialogResult.Cancel, Left = 186, Top = 152, Width = 156, Height = 40, BackColor = Color.FromArgb(55, 62, 74), FlatStyle = FlatStyle.Flat };
+
+            Controls.AddRange(new Control[] { l1, _txtName, l2, _txtIp, l3, _txtPort, btnOk, btnCancel });
+            AcceptButton = btnOk; CancelButton = btnCancel;
+        }
+    }
+
+    // =========================================================================
+    // MOTOR PRINCIPAL DE CARRERAS PSEUDO-3D + 12 PILOTOS + ONLINE
+    // =========================================================================
+    internal sealed class RacingForm : Form
+    {
+        private const int TotalRacers = 12;
+        private const int DefaultPort = 7778;
+        private const int DrawDistance = 135;
+        private const float CameraHeight = 1000f;
+        private const float BaseCameraDepth = 0.84f;
+        private const float PlayerZOffset = 1120f;
+        private const float NearClipZ = 85f;
+
+        private readonly System.Windows.Forms.Timer _timer;
+        private readonly Stopwatch _clock = new Stopwatch();
+        private readonly Random _rng = new Random();
+        private readonly HashSet<Keys> _keys = new HashSet<Keys>();
+        private readonly NetSession _net = new NetSession();
+        private readonly Dictionary<int, int> _peerToSlot = new Dictionary<int, int>();
+
+        private TrackData _track;
+        private readonly Racer[] _racers = new Racer[TotalRacers];
+        private readonly List<Racer> _standings = new List<Racer>(TotalRacers);
+
+        // Configuración elegida en menú
+        private RaceMode _selectedMode = RaceMode.GrandPrix;
+        private TrackId _selectedTrack = TrackId.NeoTokyo;
+        private CarClass _selectedCar = CarClass.ApexGT;
+        private string _localName = "TU";
+        private int _totalLaps = 3;
+
+        // Estado de carrera y pantalla
+        private enum ScreenState { Menu, Playing, Paused }
+        private ScreenState _screen = ScreenState.Menu;
+        private RacePhase _phase = RacePhase.Countdown;
+        private float _countdownTimer = 3.5f;
+        private int _lastCountdownBeep = 4;
+        private float _raceTime;
+        private float _elimTimer = 20f;
+        private float _skyOffset;
+        private float _shakeTimer;
+        private float _empFlashTimer;
+        private bool _pendingEmpRequest;
+        private float _netSendTimer;
+        private string _bannerText = "";
+        private float _bannerTimer;
+        private float _fps, _fpsAccum;
+        private int _fpsFrames;
+
+        // Rectángulos clicables del menú
+        private Rectangle _rModePrev, _rModeNext, _rTrackPrev, _rTrackNext, _rCarPrev, _rCarNext;
+        private Rectangle _btnSolo, _btnHost, _btnJoin;
+
+        public RacingForm()
+        {
+            Text = "APEX HORIZON 12 // Carreras Pseudo-3D Solo & Online";
+            ClientSize = new Size(1280, 720);
+            MinimumSize = new Size(880, 520);
+            BackColor = Color.Black;
+            DoubleBuffered = true;
+            KeyPreview = true;
+
+            SoundSynth.Init();
+            BuildRaceWorld();
+            _screen = ScreenState.Menu;
+
+            _clock.Start();
+            _timer = new System.Windows.Forms.Timer { Interval = 15 };
+            _timer.Tick += OnTick;
+            _timer.Start();
+
+            PreviewKeyDown += (s, e) => e.IsInputKey = true;
+            KeyDown += OnKeyDown;
+            KeyUp += (s, e) => _keys.Remove(e.KeyCode);
+            MouseDown += OnMouseDown;
+            FormClosing += (s, e) => { _timer.Stop(); _net.Dispose(); SoundSynth.Dispose(); };
+        }
+
+        // =====================================================================
+        // CONFIGURACIÓN DE CARRERA Y PARRILLA DE 12 PILOTOS
+        // =====================================================================
+        private void BuildRaceWorld()
+        {
+            _track = TrackBuilder.Build(_selectedTrack, _selectedMode);
+            _totalLaps = _selectedMode == RaceMode.Elimination ? 99 : 3;
+            _phase = RacePhase.Countdown;
+            _countdownTimer = 3.5f;
+            _lastCountdownBeep = 4;
+            _raceTime = 0f;
+            _elimTimer = 20f;
+            _skyOffset = 0f;
+            _empFlashTimer = 0f;
+
+            for (int i = 0; i < TotalRacers; i++)
+            {
+                bool isLocalHost = (i == 0);
+                // Parrilla escalonada 2x6 cerca de la línea de salida
+                float gridZ = _track.TrackLength - 350f - (TotalRacers - 1 - i) * 320f;
+                float gridX = (i % 2 == 0) ? -0.45f : 0.45f;
+                CarClass cls = isLocalHost ? _selectedCar : (CarClass)(i % 3);
+
+                _racers[i] = new Racer
+                {
+                    SlotId = i,
+                    Name = isLocalHost ? _localName : GameCatalog.BotNames[i],
+                    IsBot = !isLocalHost,
+                    Alive = true,
+                    Finished = false,
+                    FinishTime = 0f,
+                    CarClass = cls,
+                    BodyColor = isLocalHost ? GameCatalog.Cars[(int)cls].PrimaryColor : GameCatalog.BotPalette[i],
+                    Z = gridZ,
+                    TargetZ = gridZ,
+                    X = gridX,
+                    TargetX = gridX,
+                    Speed = 0f,
+                    Nitro = 100f,
+                    EmpCharge = 100f,
+                    LastLap = 1,
+                    BotSkill = 0.86f + (i / (float)TotalRacers) * 0.16f + (float)(_rng.NextDouble() * 0.04),
+                    BotLaneTarget = gridX
+                };
+            }
+
+            // Reasignar clientes conectados si es reinicio de Host
+            foreach (var kv in _peerToSlot)
+            {
+                int slot = kv.Value;
+                if (slot >= 1 && slot < TotalRacers)
+                {
+                    _racers[slot].IsBot = false;
+                    _racers[slot].Name = $"JUGADOR {slot + 1}";
+                }
+            }
+
+            UpdateStandings();
+        }
+
+        private void StartSolo()
+        {
+            _net.Stop();
+            _peerToSlot.Clear();
+            _net.LocalSlot = 0;
+            BuildRaceWorld();
+            _screen = ScreenState.Playing;
+            ShowBanner($"{GameCatalog.ModeNames[(int)_selectedMode]} — ¡PREPÁRATE!", 2.5f);
+        }
+
+        private void StartHost()
+        {
+            try
+            {
+                _peerToSlot.Clear();
+                _net.StartHost(DefaultPort);
+                BuildRaceWorld();
+                _screen = ScreenState.Playing;
+                ShowBanner($"HOST ACTIVO EN {_net.AddressDisplay} — 12 PILOTOS EN PISTA", 4.5f);
+            }
+            catch (Exception ex)
+            {
+                _net.Stop();
+                MessageBox.Show($"No se pudo abrir el servidor en puerto {DefaultPort}:\n{ex.Message}", "Error de Red", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void StartJoin()
+        {
+            using (var dlg = new ConnectDialog(_localName == "TU" ? "PILOTO" : _localName))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    _localName = dlg.PlayerName;
+                    _net.ConnectClient(dlg.HostIp, dlg.Port);
+                    BuildRaceWorld();
+                    _screen = ScreenState.Playing;
+                    _net.SendToServer(PacketType.JoinInfo, NetSession.BuildBytes(bw =>
+                    {
+                        bw.Write(_localName);
+                        bw.Write((byte)_selectedCar);
+                    }));
+                    ShowBanner($"CONECTADO A {dlg.HostIp}:{dlg.Port} — SINCRONIZANDO PARRILLA...", 3.0f);
+                }
+                catch (Exception ex)
+                {
+                    _net.Stop();
+                    MessageBox.Show($"No se pudo conectar a {dlg.HostIp}:{dlg.Port}:\n{ex.Message}", "Error de Conexión", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private void ReturnToMenu(string msg = "")
+        {
+            _net.Stop();
+            _peerToSlot.Clear();
+            _keys.Clear();
+            _screen = ScreenState.Menu;
+            if (!string.IsNullOrEmpty(msg)) ShowBanner(msg, 4.0f);
+        }
+
+        private void ShowBanner(string text, float dur) { _bannerText = text; _bannerTimer = dur; }
+
+        // =====================================================================
+        // ENTRADA TECLADO Y RATÓN
+        // =====================================================================
+        private void OnKeyDown(object sender, KeyEventArgs e)
+        {
+            _keys.Add(e.KeyCode);
+
+            if (_screen == ScreenState.Menu)
+            {
+                if (e.KeyCode == Keys.D1 || e.KeyCode == Keys.Enter) StartSolo();
+                else if (e.KeyCode == Keys.D2) StartHost();
+                else if (e.KeyCode == Keys.D3) StartJoin();
+                else if (e.KeyCode == Keys.Q) CycleMode(-1);
+                else if (e.KeyCode == Keys.E) CycleMode(1);
+                else if (e.KeyCode == Keys.A || e.KeyCode == Keys.Left) CycleTrack(-1);
+                else if (e.KeyCode == Keys.D || e.KeyCode == Keys.Right) CycleTrack(1);
+                else if (e.KeyCode == Keys.Z) CycleCar(-1);
+                else if (e.KeyCode == Keys.C) CycleCar(1);
+                return;
+            }
+
+            if (e.KeyCode == Keys.Escape)
+            {
+                _screen = _screen == ScreenState.Playing ? ScreenState.Paused : ScreenState.Playing;
+                return;
+            }
+
+            if (_screen == ScreenState.Paused)
+            {
+                if (e.KeyCode == Keys.M) ReturnToMenu();
+                else if (e.KeyCode == Keys.R && _net.Role != NetRole.Client) RestartRace();
+                return;
+            }
+
+            if (_screen == ScreenState.Playing)
+            {
+                if (_phase == RacePhase.Finished)
+                {
+                    if (e.KeyCode == Keys.Enter && _net.Role != NetRole.Client) RestartRace();
+                    else if (e.KeyCode == Keys.M) ReturnToMenu();
+                }
+                else if (_phase == RacePhase.Racing && _selectedMode == RaceMode.ChaosTurbo &&
+                         (e.KeyCode == Keys.F || e.KeyCode == Keys.ControlKey))
+                {
+                    TriggerLocalEmp();
+                }
+            }
+        }
+
+        private void OnMouseDown(object sender, MouseEventArgs e)
+        {
+            if (_screen == ScreenState.Menu)
+            {
+                if (_rModePrev.Contains(e.Location)) CycleMode(-1);
+                else if (_rModeNext.Contains(e.Location)) CycleMode(1);
+                else if (_rTrackPrev.Contains(e.Location)) CycleTrack(-1);
+                else if (_rTrackNext.Contains(e.Location)) CycleTrack(1);
+                else if (_rCarPrev.Contains(e.Location)) CycleCar(-1);
+                else if (_rCarNext.Contains(e.Location)) CycleCar(1);
+                else if (_btnSolo.Contains(e.Location)) StartSolo();
+                else if (_btnHost.Contains(e.Location)) StartHost();
+                else if (_btnJoin.Contains(e.Location)) StartJoin();
+            }
+            else if (_screen == ScreenState.Paused)
+            {
+                _screen = ScreenState.Playing;
+            }
+        }
+
+        private void CycleMode(int dir)
+        {
+            _selectedMode = (RaceMode)(((int)_selectedMode + dir + 3) % 3);
+            BuildRaceWorld();
+        }
+
+        private void CycleTrack(int dir)
+        {
+            _selectedTrack = (TrackId)(((int)_selectedTrack + dir + 3) % 3);
+            BuildRaceWorld();
+        }
+
+        private void CycleCar(int dir)
+        {
+            _selectedCar = (CarClass)(((int)_selectedCar + dir + 3) % 3);
+            BuildRaceWorld();
+        }
+
+        private void RestartRace()
+        {
+            BuildRaceWorld();
+            _screen = ScreenState.Playing;
+            if (_net.Role == NetRole.Host)
+            {
+                _net.Broadcast(PacketType.RaceConfig, SerializeRaceConfig());
+                _net.Broadcast(PacketType.RaceSnapshot, SerializeRaceSnapshot());
+            }
+            ShowBanner("¡NUEVA CARRERA INICIADA!", 2.2f);
+        }
+
+        // =====================================================================
+        // RED MULTIJUGADOR: SERIALIZACIÓN Y PROCESAMIENTO
+        // =====================================================================
+        private byte[] SerializeRaceConfig()
+        {
+            return NetSession.BuildBytes(bw =>
+            {
+                bw.Write((byte)_selectedMode);
+                bw.Write((byte)_selectedTrack);
+                bw.Write(_totalLaps);
+            });
+        }
+
+        private byte[] SerializeRaceSnapshot()
+        {
+            return NetSession.BuildBytes(bw =>
+            {
+                bw.Write((byte)_phase);
+                bw.Write(_countdownTimer);
+                bw.Write(_raceTime);
+                bw.Write(_elimTimer);
+                for (int i = 0; i < TotalRacers; i++)
+                {
+                    var r = _racers[i];
+                    bw.Write(r.Name ?? "BOT");
+                    bw.Write(r.IsBot);
+                    bw.Write(r.Alive);
+                    bw.Write(r.Finished);
+                    bw.Write(r.FinishTime);
+                    bw.Write((byte)r.CarClass);
+                    bw.Write(r.Z);
+                    bw.Write(r.X);
+                    bw.Write(r.Speed);
+                    bw.Write(r.Steer);
+                    bw.Write(r.Boosting);
+                    bw.Write(r.Drifting);
+                    bw.Write(r.StunTimer);
+                }
+            });
+        }
+
+        private void ProcessNetwork()
+        {
+            while (_net.Inbox.TryDequeue(out var pkt))
+            {
+                if (_net.Role == NetRole.Host)
+                {
+                    switch (pkt.Type)
+                    {
+                        case PacketType.PeerConnected:
+                            int freeSlot = FindAvailableBotSlot();
+                            if (freeSlot != -1)
+                            {
+                                _peerToSlot[pkt.PeerId] = freeSlot;
+                                _racers[freeSlot].IsBot = false;
+                                _racers[freeSlot].Name = $"JUGADOR {freeSlot + 1}";
+                                _net.SendToClient(pkt.PeerId, PacketType.Welcome, NetSession.BuildBytes(bw =>
+                                {
+                                    bw.Write(freeSlot);
+                                    bw.Write((byte)_selectedMode);
+                                    bw.Write((byte)_selectedTrack);
+                                    bw.Write(_totalLaps);
+                                }));
+                                _net.SendToClient(pkt.PeerId, PacketType.RaceSnapshot, SerializeRaceSnapshot());
+                                BroadcastBanner($"¡JUGADOR ONLINE ENTRÓ EN POSICIÓN #{freeSlot + 1}!", 2.8f);
+                            }
+                            break;
+
+                        case PacketType.PeerDisconnected:
+                            if (_peerToSlot.TryGetValue(pkt.PeerId, out int oldSlot))
+                            {
+                                _peerToSlot.Remove(pkt.PeerId);
+                                _racers[oldSlot].IsBot = true;
+                                _racers[oldSlot].Name = GameCatalog.BotNames[oldSlot];
+                                BroadcastBanner($"PILOTO DESCONECTADO — BOT TOMA EL CONTROL", 2.4f);
+                            }
+                            break;
+
+                        case PacketType.JoinInfo:
+                            if (_peerToSlot.TryGetValue(pkt.PeerId, out int slot))
+                            {
+                                using (var br = new BinaryReader(new MemoryStream(pkt.Payload)))
+                                {
+                                    _racers[slot].Name = br.ReadString();
+                                    _racers[slot].CarClass = (CarClass)br.ReadByte();
+                                    _racers[slot].BodyColor = GameCatalog.Cars[(int)_racers[slot].CarClass].PrimaryColor;
+                                }
+                            }
+                            break;
+
+                        case PacketType.ClientState:
+                            if (_peerToSlot.TryGetValue(pkt.PeerId, out int cSlot))
+                            {
+                                var r = _racers[cSlot];
+                                using (var br = new BinaryReader(new MemoryStream(pkt.Payload)))
+                                {
+                                    float cz = br.ReadSingle();
+                                    float cx = br.ReadSingle();
+                                    float spd = br.ReadSingle();
+                                    float st = br.ReadSingle();
+                                    bool boost = br.ReadBoolean();
+                                    bool drift = br.ReadBoolean();
+                                    bool empReq = br.ReadBoolean();
+
+                                    if (r.Alive && !r.Finished && _phase == RacePhase.Racing)
+                                    {
+                                        r.Z = cz; r.X = cx; r.Speed = spd; r.Steer = st;
+                                        r.Boosting = boost; r.Drifting = drift;
+                                        if (empReq && _selectedMode == RaceMode.ChaosTurbo)
+                                            ExecuteAuthoritativeEmp(cSlot);
+                                    }
+                                }
+                            }
+                            break;
+                    }
+                }
+                else if (_net.Role == NetRole.Client)
+                {
+                    switch (pkt.Type)
+                    {
+                        case PacketType.Welcome:
+                            using (var br = new BinaryReader(new MemoryStream(pkt.Payload)))
+                            {
+                                _net.LocalSlot = br.ReadInt32();
+                                _selectedMode = (RaceMode)br.ReadByte();
+                                _selectedTrack = (TrackId)br.ReadByte();
+                                _totalLaps = br.ReadInt32();
+                                BuildRaceWorld();
+                                if (_net.LocalSlot >= 0 && _net.LocalSlot < TotalRacers)
+                                {
+                                    _racers[_net.LocalSlot].IsBot = false;
+                                    _racers[_net.LocalSlot].Name = _localName;
+                                    _racers[_net.LocalSlot].CarClass = _selectedCar;
+                                }
+                            }
+                            break;
+
+                        case PacketType.RaceConfig:
+                            using (var br = new BinaryReader(new MemoryStream(pkt.Payload)))
+                            {
+                                _selectedMode = (RaceMode)br.ReadByte();
+                                _selectedTrack = (TrackId)br.ReadByte();
+                                _totalLaps = br.ReadInt32();
+                                BuildRaceWorld();
+                                ShowBanner("EL HOST HA INICIADO UNA NUEVA CARRERA", 2.5f);
+                            }
+                            break;
+
+                        case PacketType.RaceSnapshot:
+                            ApplyRaceSnapshot(pkt.Payload);
+                            break;
+
+                        case PacketType.FxEvent:
+                            using (var br = new BinaryReader(new MemoryStream(pkt.Payload)))
+                            {
+                                byte fx = br.ReadByte();
+                                if (fx == 1) ShowBanner(br.ReadString(), br.ReadSingle());
+                                else if (fx == 2) SoundSynth.Play(br.ReadString());
+                                else if (fx == 3) // EMP recibido
+                                {
+                                    int targetSlot = br.ReadInt32();
+                                    if (targetSlot == _net.LocalSlot && _net.LocalSlot >= 0)
+                                    {
+                                        _racers[_net.LocalSlot].StunTimer = 1.6f;
+                                        _racers[_net.LocalSlot].Speed *= 0.45f;
+                                        _shakeTimer = 0.45f;
+                                        SoundSynth.Play("emp");
+                                        ShowBanner("¡IMPACTADO POR PULSO EMP!", 1.8f);
+                                    }
+                                }
+                            }
+                            break;
+
+                        case PacketType.PeerDisconnected:
+                            ReturnToMenu("CONEXIÓN PERDIDA CON EL HOST");
+                            break;
+                    }
+                }
+            }
+        }
+
+        private void ApplyRaceSnapshot(byte[] payload)
+        {
+            using (var br = new BinaryReader(new MemoryStream(payload)))
+            {
+                RacePhase newPhase = (RacePhase)br.ReadByte();
+                if (newPhase == RacePhase.Finished && _phase != RacePhase.Finished) SoundSynth.Play("finish");
+                _phase = newPhase;
+                _countdownTimer = br.ReadSingle();
+                _raceTime = br.ReadSingle();
+                _elimTimer = br.ReadSingle();
+
+                for (int i = 0; i < TotalRacers; i++)
+                {
+                    var r = _racers[i];
+                    r.Name = br.ReadString();
+                    r.IsBot = br.ReadBoolean();
+                    bool alive = br.ReadBoolean();
+                    bool finished = br.ReadBoolean();
+                    float finTime = br.ReadSingle();
+                    CarClass cls = (CarClass)br.ReadByte();
+                    float z = br.ReadSingle();
+                    float x = br.ReadSingle();
+                    float spd = br.ReadSingle();
+                    float st = br.ReadSingle();
+                    bool boost = br.ReadBoolean();
+                    bool drift = br.ReadBoolean();
+                    float stun = br.ReadSingle();
+
+                    r.Alive = alive;
+                    r.Finished = finished;
+                    r.FinishTime = finTime;
+                    r.CarClass = cls;
+                    if (!r.IsBot) r.BodyColor = GameCatalog.Cars[(int)cls].PrimaryColor;
+
+                    if (i == _net.LocalSlot && _phase == RacePhase.Racing && r.Alive && !r.Finished)
+                    {
+                        // El cliente conserva su conducción fluida local; corrige solo si hay desfase grande
+                        if (Math.Abs(r.Z - z) > 1500f) r.Z = z;
+                        if (stun > r.StunTimer) r.StunTimer = stun;
+                    }
+                    else
+                    {
+                        r.TargetZ = z; r.TargetX = x;
+                        if (_phase == RacePhase.Countdown || Math.Abs(r.Z - z) > 3000f) { r.Z = z; r.X = x; }
+                        r.Speed = spd; r.Steer = st; r.Boosting = boost; r.Drifting = drift; r.StunTimer = stun;
+                    }
+                }
+                UpdateStandings();
+            }
+        }
+
+        private int FindAvailableBotSlot()
+        {
+            for (int i = 1; i < TotalRacers; i++)
+                if (_racers[i].IsBot) return i;
+            return -1;
+        }
+
+        private void BroadcastBanner(string text, float dur)
+        {
+            ShowBanner(text, dur);
+            if (_net.Role == NetRole.Host)
+                _net.Broadcast(PacketType.FxEvent, NetSession.BuildBytes(bw => { bw.Write((byte)1); bw.Write(text); bw.Write(dur); }));
+        }
+
+        private void BroadcastSound(string key)
+        {
+            SoundSynth.Play(key);
+            if (_net.Role == NetRole.Host)
+                _net.Broadcast(PacketType.FxEvent, NetSession.BuildBytes(bw => { bw.Write((byte)2); bw.Write(key); }));
+        }
+
+        // =====================================================================
+        // BUCLE PRINCIPAL DE SIMULACIÓN Y FÍSICA
+        // =====================================================================
+        private void OnTick(object sender, EventArgs e)
+        {
+            float dt = (float)_clock.Elapsed.TotalSeconds;
+            _clock.Restart();
+            if (dt > 0.05f) dt = 0.05f;
+
+            _fpsAccum += dt;
+            _fpsFrames++;
+            if (_fpsAccum >= 0.4f) { _fps = _fpsFrames / _fpsAccum; _fpsAccum = 0f; _fpsFrames = 0; }
+
+            if (_bannerTimer > 0f) _bannerTimer -= dt;
+            if (_shakeTimer > 0f) _shakeTimer = Math.Max(0f, _shakeTimer - dt);
+            if (_empFlashTimer > 0f) _empFlashTimer = Math.Max(0f, _empFlashTimer - dt);
+
+            ProcessNetwork();
+
+            if (_screen == ScreenState.Menu)
+            {
+                // Cámara demo suave en el fondo del menú
+                _racers[0].Z += 4200f * dt;
+                _skyOffset += GetSegmentAt(_racers[0].Z).Curve * 0.0045f * dt * 60f;
+            }
+            else if (_screen == ScreenState.Playing || (_screen == ScreenState.Paused && _net.Role != NetRole.Solo))
+            {
+                UpdateRace(dt);
+            }
+
+            Invalidate();
+        }
+
+        private void UpdateRace(float dt)
+        {
+            int localSlot = Math.Max(0, _net.LocalSlot);
+            Racer local = _racers[localSlot];
+
+            if (_phase == RacePhase.Countdown)
+            {
+                if (_net.Role != NetRole.Client)
+                {
+                    _countdownTimer -= dt;
+                    int sec = (int)Math.Ceiling(_countdownTimer);
+                    if (sec < _lastCountdownBeep && sec >= 1 && sec <= 3)
+                    {
+                        _lastCountdownBeep = sec;
+                        BroadcastSound("beep");
+                    }
+                    if (_countdownTimer <= 0f)
+                    {
+                        _phase = RacePhase.Racing;
+                        BroadcastSound("go");
+                        BroadcastBanner("¡ADELANTE! A POR EL PRIMER PUESTO", 1.8f);
+                    }
+                }
+            }
+            else if (_phase == RacePhase.Racing)
+            {
+                if (_net.Role != NetRole.Client) _raceTime += dt;
+
+                // Física del coche local (si está vivo y no ha terminado)
+                if (_screen == ScreenState.Playing && local.Alive && !local.Finished)
+                    UpdateHumanCar(local, dt);
+                else if (local.Finished)
+                    local.Speed = Math.Max(0f, local.Speed - 6000f * dt);
+
+                if (_net.Role != NetRole.Client)
+                {
+                    // Simular Bots IA
+                    for (int i = 0; i < TotalRacers; i++)
+                    {
+                        var r = _racers[i];
+                        if (r.IsBot && r.Alive && !r.Finished) UpdateBotCar(r, dt);
+                        else if (r.Finished) r.Speed = Math.Max(0f, r.Speed - 5500f * dt);
+                    }
+
+                    ResolveCarCollisions();
+                    CheckLapsAndFinishes();
+                    UpdateEliminationMode(dt);
+                }
+                else
+                {
+                    // Interpolar los otros 11 pilotos recibidos del Host
+                    float lerp = Math.Min(1f, dt * 16f);
+                    for (int i = 0; i < TotalRacers; i++)
+                    {
+                        if (i == localSlot) continue;
+                        _racers[i].Z += (_racers[i].TargetZ - _racers[i].Z) * lerp;
+                        _racers[i].X += (_racers[i].TargetX - _racers[i].X) * lerp;
+                    }
+                }
+
+                UpdateStandings();
+
+                // Desplazamiento del fondo según curva actual
+                var curSeg = GetSegmentAt(local.Z);
+                _skyOffset += curSeg.Curve * (local.Speed / 12000f) * dt * 1.6f;
+            }
+
+            // Sincronización de red a 30 Hz
+            _netSendTimer += dt;
+            if (_netSendTimer >= 0.033f)
+            {
+                _netSendTimer = 0f;
+                if (_net.Role == NetRole.Host && _net.PeerCount > 0)
+                    _net.Broadcast(PacketType.RaceSnapshot, SerializeRaceSnapshot());
+                else if (_net.Role == NetRole.Client && _net.LocalSlot >= 0)
+                {
+                    _net.SendToServer(PacketType.ClientState, NetSession.BuildBytes(bw =>
+                    {
+                        bw.Write(local.Z); bw.Write(local.X);
+                        bw.Write(local.Speed); bw.Write(local.Steer);
+                        bw.Write(local.Boosting); bw.Write(local.Drifting);
+                        bw.Write(_pendingEmpRequest);
+                    }));
+                    _pendingEmpRequest = false;
+                }
+            }
+        }
+
+        private void UpdateHumanCar(Racer r, float dt)
+        {
+            var spec = GameCatalog.Cars[(int)r.CarClass];
+            if (r.StunTimer > 0f) r.StunTimer = Math.Max(0f, r.StunTimer - dt);
+            if (r.BoostPadCooldown > 0f) r.BoostPadCooldown -= dt;
+            if (_selectedMode == RaceMode.ChaosTurbo) r.EmpCharge = Math.Min(100f, r.EmpCharge + dt * 14f);
+
+            bool accel = _keys.Contains(Keys.W) || _keys.Contains(Keys.Up);
+            bool brake = _keys.Contains(Keys.S) || _keys.Contains(Keys.Down);
+            bool left = _keys.Contains(Keys.A) || _keys.Contains(Keys.Left);
+            bool right = _keys.Contains(Keys.D) || _keys.Contains(Keys.Right);
+            bool drift = _keys.Contains(Keys.Space);
+            bool nitroKey = _keys.Contains(Keys.ShiftKey) || _keys.Contains(Keys.E);
+
+            float steerInput = (right ? 1f : 0f) - (left ? 1f : 0f);
+            r.Drifting = drift && r.Speed > 4500f && Math.Abs(steerInput) > 0.1f;
+
+            // Nitro
+            bool wasBoosting = r.Boosting;
+            r.Boosting = nitroKey && r.Nitro > 4f && r.StunTimer <= 0f;
+            if (r.Boosting)
+            {
+                if (!wasBoosting) SoundSynth.Play("boost");
+                r.Nitro = Math.Max(0f, r.Nitro - dt * 34f);
+            }
+            else
+            {
+                float passive = _selectedMode == RaceMode.ChaosTurbo ? 14f : 5.5f;
+                float driftGain = r.Drifting ? 22f * spec.NitroRate : 0f;
+                r.Nitro = Math.Min(100f, r.Nitro + (passive + driftGain) * dt);
+            }
+
+            // Rebufo detrás de un rival
+            bool slipstream = HasSlipstream(r);
+
+            // Velocidad máxima efectiva
+            float maxSpd = spec.MaxSpeed;
+            if (r.Boosting) maxSpd *= 1.24f;
+            if (slipstream) maxSpd *= 1.07f;
+            if (r.StunTimer > 0f) maxSpd *= 0.55f;
+
+            // Aceleración y frenado
+            if (accel) r.Speed += spec.Accel * (r.Boosting ? 1.65f : 1f) * dt;
+            else if (brake) r.Speed -= 9800f * dt;
+            else r.Speed -= 2600f * dt;
+
+            // Penalización fuera de asfalto
+            if (Math.Abs(r.X) > 1.05f)
+            {
+                r.Speed -= 6200f * dt;
+                if (r.Speed > 3200f) _shakeTimer = Math.Max(_shakeTimer, 0.08f);
+            }
+
+            if (r.Speed > maxSpd) r.Speed += (maxSpd - r.Speed) * Math.Min(1f, dt * 4.5f);
+            if (r.Speed < 0f) r.Speed = 0f;
+
+            // Giro + fuerza centrífuga de la curva
+            float speedRatio = Math.Min(1f, r.Speed / spec.MaxSpeed);
+            float turnPower = (r.Drifting ? 2.65f : 2.05f) * spec.Handling;
+            r.Steer += (steerInput - r.Steer) * Math.Min(1f, dt * 12f);
+            r.X += steerInput * turnPower * speedRatio * dt;
+
+            var seg = GetSegmentAt(r.Z);
+            float centrifugal = seg.Curve * speedRatio * speedRatio * (r.Drifting ? 0.25f : 0.44f);
+            r.X -= centrifugal * dt;
+
+            // Límites laterales de pista
+            if (r.X < -1.85f) { r.X = -1.85f; r.Speed *= 0.92f; }
+            if (r.X > 1.85f) { r.X = 1.85f; r.Speed *= 0.92f; }
+
+            // Paneles Turbo en el asfalto
+            if (seg.HasBoostPad && r.BoostPadCooldown <= 0f && Math.Abs(r.X - seg.BoostPadX) < 0.36f)
+            {
+                r.Speed = Math.Min(spec.MaxSpeed * 1.32f, r.Speed + 3600f);
+                r.Nitro = Math.Min(100f, r.Nitro + 22f);
+                r.BoostPadCooldown = 0.8f;
+                SoundSynth.Play("boost");
+            }
+
+            r.Z += r.Speed * dt;
+
+            // Avisos locales de vuelta
+            int lap = GetLap(r.Z);
+            if (lap > r.LastLap && lap <= _totalLaps)
+            {
+                r.LastLap = lap;
+                SoundSynth.Play("lap");
+                ShowBanner(lap == _totalLaps ? "¡ÚLTIMA VUELTA!" : $"VUELTA {lap} / {_totalLaps}", 2.0f);
+            }
+        }
+
+        private void UpdateBotCar(Racer r, float dt)
+        {
+            var spec = GameCatalog.Cars[(int)r.CarClass];
+            if (r.StunTimer > 0f) r.StunTimer = Math.Max(0f, r.StunTimer - dt);
+            if (r.BoostPadCooldown > 0f) r.BoostPadCooldown -= dt;
+
+            // Pequeño rubber-banding justo respecto al líder humano
+            Racer playerRef = _racers[0];
+            float diffZ = playerRef.Z - r.Z;
+            float rubber = Math.Max(-0.07f, Math.Min(0.08f, diffZ / 45000f));
+            float targetMax = spec.MaxSpeed * (r.BotSkill + rubber);
+
+            // Uso táctico de nitro en rectas
+            var seg = GetSegmentAt(r.Z);
+            bool straight = Math.Abs(seg.Curve) < 1.2f;
+            r.Boosting = straight && r.Nitro > 35f && r.StunTimer <= 0f && (r.Rank > 2 || _selectedMode == RaceMode.ChaosTurbo);
+            if (r.Boosting)
+            {
+                r.Nitro = Math.Max(0f, r.Nitro - dt * 32f);
+                targetMax *= 1.18f;
+            }
+            else
+            {
+                r.Nitro = Math.Min(100f, r.Nitro + dt * (_selectedMode == RaceMode.ChaosTurbo ? 14f : 7f));
+            }
+            if (r.StunTimer > 0f) targetMax *= 0.55f;
+
+            // Frenar ligeramente antes de curvas cerradas
+            var aheadSeg = GetSegmentAt(r.Z + 1200f);
+            if (Math.Abs(aheadSeg.Curve) > 3.2f) targetMax *= 0.88f;
+
+            if (r.Speed < targetMax) r.Speed += spec.Accel * 0.95f * dt;
+            else r.Speed -= 4200f * dt;
+
+            // Elección de carril y adelantamiento
+            r.BotDecisionTimer -= dt;
+            if (r.BotDecisionTimer <= 0f)
+            {
+                r.BotDecisionTimer = 0.35f + (float)_rng.NextDouble() * 0.45f;
+                if (aheadSeg.HasBoostPad) r.BotLaneTarget = aheadSeg.BoostPadX;
+                else r.BotLaneTarget = Math.Max(-0.78f, Math.Min(0.78f, r.BotLaneTarget + (float)(_rng.NextDouble() * 0.6 - 0.3)));
+
+                // Esquivar coches lentos justo delante
+                for (int j = 0; j < TotalRacers; j++)
+                {
+                    if (j == r.SlotId || !_racers[j].Alive) continue;
+                    float dz = _racers[j].Z - r.Z;
+                    if (dz > 120f && dz < 1400f && Math.Abs(_racers[j].X - r.X) < 0.42f)
+                    {
+                        r.BotLaneTarget = _racers[j].X > 0 ? -0.65f : 0.65f;
+                        break;
+                    }
+                }
+            }
+
+            float dx = r.BotLaneTarget - r.X;
+            r.Steer = Math.Max(-1f, Math.Min(1f, dx * 2.5f));
+            r.X += r.Steer * 1.85f * dt;
+            r.X = Math.Max(-0.92f, Math.Min(0.92f, r.X));
+
+            if (seg.HasBoostPad && r.BoostPadCooldown <= 0f && Math.Abs(r.X - seg.BoostPadX) < 0.38f)
+            {
+                r.Speed = Math.Min(spec.MaxSpeed * 1.28f, r.Speed + 3000f);
+                r.BoostPadCooldown = 0.8f;
+            }
+
+            r.Z += r.Speed * dt;
+        }
+
+        private bool HasSlipstream(Racer r)
+        {
+            for (int i = 0; i < TotalRacers; i++)
+            {
+                var o = _racers[i];
+                if (o.SlotId == r.SlotId || !o.Alive) continue;
+                float dz = o.Z - r.Z;
+                if (dz > 220f && dz < 1300f && Math.Abs(o.X - r.X) < 0.28f) return true;
+            }
+            return false;
+        }
+
+        private void ResolveCarCollisions()
+        {
+            for (int i = 0; i < TotalRacers; i++)
+            {
+                var a = _racers[i];
+                if (!a.Alive || a.Finished) continue;
+                for (int j = i + 1; j < TotalRacers; j++)
+                {
+                    var b = _racers[j];
+                    if (!b.Alive || b.Finished) continue;
+
+                    float dz = Math.Abs(a.Z - b.Z);
+                    float dx = Math.Abs(a.X - b.X);
+                    if (dz < 210f && dx < 0.34f)
+                    {
+                        float push = (0.36f - dx) * 0.55f;
+                        if (a.X < b.X) { a.X -= push; b.X += push; }
+                        else { a.X += push; b.X -= push; }
+
+                        if (a.Z < b.Z) a.Speed = Math.Min(a.Speed, b.Speed * 0.88f);
+                        else b.Speed = Math.Min(b.Speed, a.Speed * 0.88f);
+
+                        if (a.SlotId == 0 || b.SlotId == 0)
+                        {
+                            _shakeTimer = 0.22f;
+                            SoundSynth.Play("crash");
+                        }
+                    }
+                }
+            }
+        }
+
+        private void TriggerLocalEmp()
+        {
+            int slot = Math.Max(0, _net.LocalSlot);
+            var me = _racers[slot];
+            if (!me.Alive || me.EmpCharge < 100f) return;
+
+            me.EmpCharge = 0f;
+            _empFlashTimer = 0.45f;
+            SoundSynth.Play("emp");
+
+            if (_net.Role == NetRole.Client) _pendingEmpRequest = true;
+            else ExecuteAuthoritativeEmp(slot);
+        }
+
+        private void ExecuteAuthoritativeEmp(int casterSlot)
+        {
+            var caster = _racers[casterSlot];
+            int hits = 0;
+            for (int i = 0; i < TotalRacers; i++)
+            {
+                if (i == casterSlot || !_racers[i].Alive || _racers[i].Finished) continue;
+                if (Math.Abs(_racers[i].Z - caster.Z) < 2200f)
+                {
+                    _racers[i].StunTimer = 1.6f;
+                    _racers[i].Speed *= 0.48f;
+                    hits++;
+                    if (i == 0) { _shakeTimer = 0.45f; SoundSynth.Play("emp"); ShowBanner("¡IMPACTADO POR PULSO EMP!", 1.8f); }
+                    else if (_net.Role == NetRole.Host && !_racers[i].IsBot)
+                        _net.Broadcast(PacketType.FxEvent, NetSession.BuildBytes(bw => { bw.Write((byte)3); bw.Write(i); }));
+                }
+            }
+            if (casterSlot == 0 && hits > 0) ShowBanner($"¡PULSO EMP ALCANZÓ A {hits} RIVALES!", 1.8f);
+        }
+
+        private void CheckLapsAndFinishes()
+        {
+            if (_selectedMode == RaceMode.Elimination) return;
+            float finishZ = _track.TrackLength * _totalLaps;
+            int humansRemaining = 0;
+
+            for (int i = 0; i < TotalRacers; i++)
+            {
+                var r = _racers[i];
+                if (!r.Finished && r.Z >= finishZ)
+                {
+                    r.Finished = true;
+                    r.FinishTime = _raceTime;
+                    if (r.SlotId == 0) BroadcastSound("finish");
+                }
+                if (!r.IsBot && !r.Finished) humansRemaining++;
+            }
+
+            if (humansRemaining == 0 && _phase != RacePhase.Finished)
+            {
+                _phase = RacePhase.Finished;
+                BroadcastSound("finish");
+            }
+        }
+
+        private void UpdateEliminationMode(float dt)
+        {
+            if (_selectedMode != RaceMode.Elimination) return;
+            _elimTimer -= dt;
+            if (_elimTimer <= 0f)
+            {
+                _elimTimer = 20f;
+                UpdateStandings();
+                Racer lastAlive = null;
+                int aliveCount = 0;
+                foreach (var r in _standings)
+                {
+                    if (r.Alive) { aliveCount++; lastAlive = r; }
+                }
+
+                if (aliveCount > 1 && lastAlive != null)
+                {
+                    lastAlive.Alive = false;
+                    lastAlive.Speed = 0f;
+                    BroadcastSound("elim");
+                    BroadcastBanner($"ELIMINADO: {lastAlive.Name} (#{aliveCount})", 2.6f);
+                    aliveCount--;
+                }
+
+                if (aliveCount <= 1)
+                {
+                    _phase = RacePhase.Finished;
+                    BroadcastSound("finish");
+                }
+            }
+        }
+
+        private void UpdateStandings()
+        {
+            _standings.Clear();
+            for (int i = 0; i < TotalRacers; i++) _standings.Add(_racers[i]);
+            _standings.Sort((a, b) =>
+            {
+                if (a.Finished != b.Finished) return a.Finished ? -1 : 1;
+                if (a.Finished && b.Finished) return a.FinishTime.CompareTo(b.FinishTime);
+                if (a.Alive != b.Alive) return a.Alive ? -1 : 1;
+                return b.Z.CompareTo(a.Z);
+            });
+            for (int i = 0; i < _standings.Count; i++) _standings[i].Rank = i + 1;
+        }
+
+        private TrackSegment GetSegmentAt(float z)
+        {
+            float wz = Wrap(z, _track.TrackLength);
+            int idx = (int)(wz / TrackData.SegmentLength) % _track.Segments.Count;
+            return _track.Segments[idx];
+        }
+
+        private int GetLap(float z) => Math.Max(1, (int)(z / _track.TrackLength) + 1);
+
+        private static float Wrap(float v, float max)
+        {
+            float r = v % max;
+            return r < 0f ? r + max : r;
+        }
+
+        // =====================================================================
+        // RENDERIZADOR PSEUDO-3D (CIELO, CARRETERA, COLINAS, PROPS Y 12 COCHES)
+        // =====================================================================
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int w = ClientSize.Width, h = ClientSize.Height;
+
+            int camSlot = Math.Max(0, _net.LocalSlot);
+            Racer camCar = _racers[camSlot];
+            // Si quedaste eliminado en Eliminación, especta al líder
+            if (!camCar.Alive && _standings.Count > 0) camCar = _standings[0];
+
+            float shakeX = _shakeTimer > 0f ? (float)(_rng.NextDouble() * 14 - 7) : 0f;
+            float shakeY = _shakeTimer > 0f ? (float)(_rng.NextDouble() * 10 - 5) : 0f;
+            g.TranslateTransform(shakeX, shakeY);
+
+            DrawSkyAndHorizon(g, w, h);
+            RenderRoadAndCars(g, w, h, camCar);
+
+            g.ResetTransform();
+
+            if (_empFlashTimer > 0f)
+            {
+                using (var br = new SolidBrush(Color.FromArgb((int)(_empFlashTimer * 180), 0, 235, 255)))
+                    g.FillRectangle(br, 0, 0, w, h);
+            }
+
+            if (_screen == ScreenState.Menu)
+                DrawMainMenu(g, w, h);
+            else
+            {
+                DrawHud(g, w, h, _racers[camSlot]);
+                DrawMinimap(g, w, h, camSlot);
+                if (_screen == ScreenState.Paused) DrawPauseOverlay(g, w, h);
+                else if (_phase == RacePhase.Finished) DrawFinishOverlay(g, w, h);
+            }
+        }
+
+        private void DrawSkyAndHorizon(Graphics g, int w, int h)
+        {
+            int horizon = (int)(h * 0.50f);
+            using (var skyBrush = new LinearGradientBrush(new Rectangle(0, 0, w, horizon + 6), _track.SkyTop, _track.SkyBottom, LinearGradientMode.Vertical))
+                g.FillRectangle(skyBrush, 0, 0, w, horizon + 6);
+
+            // Sol / Luna en el horizonte
+            float sunX = w * 0.5f - (_skyOffset * 45f % w);
+            if (sunX < -120) sunX += w + 240;
+            if (sunX > w + 120) sunX -= w + 240;
+            using (var glow = new SolidBrush(Color.FromArgb(65, _track.HorizonGlow)))
+            using (var core = new SolidBrush(_track.HorizonGlow))
+            {
+                g.FillEllipse(glow, sunX - 115, horizon - 125, 230, 230);
+                g.FillEllipse(core, sunX - 65, horizon - 75, 130, 130);
+            }
+
+            // Silueta parallax (rascacielos en Neo-Tokyo, montañas en los demás)
+            using (var mBrush = new SolidBrush(_track.MountainColor))
+            {
+                float scroll = (_skyOffset * 110f) % 160f;
+                if (scroll < 0) scroll += 160f;
+
+                if (_track.Id == TrackId.NeoTokyo)
+                {
+                    for (int i = -1; i < w / 64 + 3; i++)
+                    {
+                        float bx = i * 64f - (scroll % 64f);
+                        int bh = 45 + ((Math.Abs(i * 37) % 5) * 28);
+                        g.FillRectangle(mBrush, bx, horizon - bh, 56, bh + 8);
+                        using (var win = new SolidBrush(Color.FromArgb(80, _track.RumbleLight)))
+                            g.FillRectangle(win, bx + 10, horizon - bh + 12, 36, 4);
+                    }
+                }
+                else
+                {
+                    var pts = new List<PointF> { new PointF(-160, horizon + 6) };
+                    for (int i = -1; i <= w / 160 + 2; i++)
+                    {
+                        float px = i * 160f - scroll;
+                        float peak = 65 + (Math.Abs(i * 53) % 75);
+                        pts.Add(new PointF(px + 80f, horizon - peak));
+                        pts.Add(new PointF(px + 160f, horizon + 6));
+                    }
+                    pts.Add(new PointF(w + 200, horizon + 6));
+                    g.FillPolygon(mBrush, pts.ToArray());
+                }
+            }
+
+            // Relleno de suelo inferior bajo el horizonte
+            using (var ground = new SolidBrush(_track.GrassDark))
+                g.FillRectangle(ground, 0, horizon, w, h - horizon + 10);
+        }
+
+        private void RenderRoadAndCars(Graphics g, int w, int h, Racer camCar)
+        {
+            int segCount = _track.Segments.Count;
+            float camZ = Wrap(camCar.Z - PlayerZOffset, _track.TrackLength);
+            int baseIdx = (int)(camZ / TrackData.SegmentLength) % segCount;
+            float basePercent = (camZ % TrackData.SegmentLength) / TrackData.SegmentLength;
+
+            var baseSeg = _track.Segments[baseIdx];
+            float camY = baseSeg.P1Y + (baseSeg.P2Y - baseSeg.P1Y) * basePercent + CameraHeight;
+            float camX = camCar.X * TrackData.RoadWidth;
+            float camDepth = BaseCameraDepth + (camCar.Boosting ? 0.06f : 0f);
+
+            float dx = -(baseSeg.Curve * basePercent);
+            float x = 0f;
+            float maxY = h;
+
+            for (int n = 0; n < DrawDistance; n++)
+            {
+                int idx = (baseIdx + n) % segCount;
+                var seg = _track.Segments[idx];
+                seg.Visible = false;
+                seg.ClipY = maxY;
+
+                bool looped = idx < baseIdx;
+                float wz1 = seg.P1Z + (looped ? _track.TrackLength : 0f) - camZ;
+                float wz2 = seg.P2Z + (looped ? _track.TrackLength : 0f) - camZ;
+
+                float segX1 = camX - x;
+                float segX2 = camX - x - dx;
+                x += dx;
+                dx += seg.Curve;
+
+                if (wz2 <= NearClipZ) continue;
+
+                // Recorte al plano cercano si el segmento cruza la cámara
+                float py1 = seg.P1Y, py2 = seg.P2Y;
+                if (wz1 < NearClipZ)
+                {
+                    float frac = (NearClipZ - wz1) / (wz2 - wz1);
+                    wz1 = NearClipZ;
+                    segX1 += (segX2 - segX1) * frac;
+                    py1 += (py2 - py1) * frac;
+                }
+
+                float s1 = camDepth / wz1;
+                float s2 = camDepth / wz2;
+                float sx1 = (w * 0.5f) - (s1 * segX1 * w * 0.5f);
+                float sy1 = (h * 0.5f) - (s1 * (py1 - camY) * h * 0.5f);
+                float sw1 = s1 * TrackData.RoadWidth * w * 0.5f;
+
+                float sx2 = (w * 0.5f) - (s2 * segX2 * w * 0.5f);
+                float sy2 = (h * 0.5f) - (s2 * (py2 - camY) * h * 0.5f);
+                float sw2 = s2 * TrackData.RoadWidth * w * 0.5f;
+
+                seg.Sx1 = sx1; seg.Sy1 = sy1; seg.Sw1 = sw1; seg.Scale1 = s1;
+                seg.Sx2 = sx2; seg.Sy2 = sy2; seg.Sw2 = sw2; seg.Scale2 = s2;
+
+                if (sy2 >= maxY || sy1 <= sy2) continue;
+
+                seg.Visible = true;
+                float drawY1 = Math.Min(sy1, maxY);
+
+                // Hierba / desierto / nieve
+                using (var grass = new SolidBrush(seg.LightStripe ? _track.GrassLight : _track.GrassDark))
+                    g.FillRectangle(grass, 0, sy2, w, drawY1 - sy2 + 1f);
+
+                // Pianos laterales (rumble strips)
+                float r1 = sw1 * 1.15f, r2 = sw2 * 1.15f;
+                FillQuad(g, seg.LightStripe ? _track.RumbleLight : _track.RumbleDark,
+                    sx1 - r1, drawY1, sx1 + r1, drawY1, sx2 + r2, sy2, sx2 - r2, sy2);
+
+                // Asfalto
+                Color roadCol = seg.IsStartLine ? Color.FromArgb(240, 240, 245) : (seg.LightStripe ? _track.RoadLight : _track.RoadDark);
+                FillQuad(g, roadCol, sx1 - sw1, drawY1, sx1 + sw1, drawY1, sx2 + sw2, sy2, sx2 - sw2, sy2);
+
+                // Cuadros de meta
+                if (seg.IsStartLine)
+                {
+                    for (int c = 0; c < 8; c += 2)
+                    {
+                        float fA = -1f + c * 0.25f, fB = fA + 0.25f;
+                        if (seg.Index % 2 == 0) { fA += 0.25f; fB += 0.25f; }
+                        if (fB <= 1.01f)
+                            FillQuad(g, Color.FromArgb(22, 22, 28),
+                                sx1 + sw1 * fA, drawY1, sx1 + sw1 * fB, drawY1,
+                                sx2 + sw2 * fB, sy2, sx2 + sw2 * fA, sy2);
+                    }
+                }
+                else if (seg.LightStripe)
+                {
+                    // Líneas de 3 carriles
+                    float lw1 = Math.Max(1.5f, sw1 * 0.028f), lw2 = Math.Max(1f, sw2 * 0.028f);
+                    for (int l = -1; l <= 1; l += 2)
+                    {
+                        float lx1 = sx1 + sw1 * (l * 0.34f);
+                        float lx2 = sx2 + sw2 * (l * 0.34f);
+                        FillQuad(g, _track.LaneColor, lx1 - lw1, drawY1, lx1 + lw1, drawY1, lx2 + lw2, sy2, lx2 - lw2, sy2);
+                    }
+                }
+
+                // Panel Turbo luminoso en el suelo
+                if (seg.HasBoostPad)
+                {
+                    float bx1 = sx1 + sw1 * seg.BoostPadX, bx2 = sx2 + sw2 * seg.BoostPadX;
+                    float bw1 = sw1 * 0.22f, bw2 = sw2 * 0.22f;
+                    FillQuad(g, Color.FromArgb(220, 0, 245, 255), bx1 - bw1, drawY1, bx1 + bw1, drawY1, bx2 + bw2, sy2, bx2 - bw2, sy2);
+                }
+
+                maxY = sy2;
+            }
+
+            // Paso 2 (de atrás hacia adelante): Decoración lateral y los otros 11 coches con oclusión por colina
+            for (int n = DrawDistance - 1; n >= 1; n--)
+            {
+                int idx = (baseIdx + n) % segCount;
+                var seg = _track.Segments[idx];
+
+                // Props laterales
+                if (seg.LeftProp != PropKind.None && seg.Sy1 < seg.ClipY)
+                    DrawRoadProp(g, seg, seg.LeftProp, -1.42f);
+                if (seg.RightProp != PropKind.None && seg.Sy1 < seg.ClipY)
+                    DrawRoadProp(g, seg, seg.RightProp, 1.42f);
+
+                // Coches rivales en este segmento
+                for (int rIdx = 0; rIdx < TotalRacers; rIdx++)
+                {
+                    var rival = _racers[rIdx];
+                    if (rival == camCar || !rival.Alive) continue;
+
+                    float rz = Wrap(rival.Z, _track.TrackLength);
+                    int rSegIdx = (int)(rz / TrackData.SegmentLength) % segCount;
+                    if (rSegIdx != idx) continue;
+
+                    float t = (rz % TrackData.SegmentLength) / TrackData.SegmentLength;
+                    float cx = seg.Sx1 + (seg.Sx2 - seg.Sx1) * t + rival.X * (seg.Sw1 + (seg.Sw2 - seg.Sw1) * t);
+                    float cy = seg.Sy1 + (seg.Sy2 - seg.Sy1) * t;
+                    float sc = seg.Scale1 + (seg.Scale2 - seg.Scale1) * t;
+                    float carW = Math.Max(8f, sc * 205000f);
+
+                    if (cy - carW * 0.65f > seg.ClipY) continue;
+
+                    var state = g.Save();
+                    g.SetClip(new RectangleF(0, 0, w, seg.ClipY));
+                    DrawCarSprite(g, cx, cy, carW, rival, false);
+                    g.Restore(state);
+                }
+            }
+
+            // Paso 3: Coche del jugador en primer plano (si no estamos en el menú)
+            if (_screen != ScreenState.Menu && camCar.Alive)
+            {
+                float bounce = (camCar.Speed > 800f ? (float)Math.Sin(_raceTime * 34f) * 2.5f : 0f) + (Math.Abs(camCar.X) > 1.05f ? (float)Math.Sin(_raceTime * 60f) * 5f : 0f);
+                float playerCarW = w * 0.145f;
+                DrawCarSprite(g, w * 0.5f, h * 0.89f + bounce, playerCarW, camCar, true);
+
+                // Líneas de velocidad al usar nitro
+                if (camCar.Boosting)
+                {
+                    using (var pen = new Pen(Color.FromArgb(115, 0, 245, 255), 2f))
+                    {
+                        for (int i = 0; i < 12; i++)
+                        {
+                            float a = (float)(i * Math.PI * 2 / 12 + _raceTime * 3f);
+                            float r1 = w * 0.34f, r2 = w * 0.56f;
+                            g.DrawLine(pen, w * 0.5f + (float)Math.Cos(a) * r1, h * 0.5f + (float)Math.Sin(a) * r1 * 0.6f,
+                                            w * 0.5f + (float)Math.Cos(a) * r2, h * 0.5f + (float)Math.Sin(a) * r2 * 0.6f);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void DrawRoadProp(Graphics g, TrackSegment seg, PropKind kind, float sideX)
+        {
+            float scale = seg.Scale1 * 180000f;
+            if (scale < 4f || scale > 420f) return;
+
+            var state = g.Save();
+            g.SetClip(new RectangleF(0, 0, ClientSize.Width, seg.ClipY));
+
+            if (kind == PropKind.ArchSign)
+            {
+                float lx = seg.Sx1 - seg.Sw1 * 1.25f;
+                float rx = seg.Sx1 + seg.Sw1 * 1.25f;
+                float topY = seg.Sy1 - scale * 1.4f;
+                float postW = Math.Max(2f, scale * 0.14f);
+                using (var dark = new SolidBrush(Color.FromArgb(30, 36, 50)))
+                using (var neon = new SolidBrush(_track.RumbleLight))
+                {
+                    g.FillRectangle(dark, lx - postW, topY, postW, seg.Sy1 - topY);
+                    g.FillRectangle(dark, rx, topY, postW, seg.Sy1 - topY);
+                    g.FillRectangle(dark, lx - postW, topY, (rx - lx) + postW * 2, Math.Max(4f, scale * 0.25f));
+                    g.FillRectangle(neon, lx, topY + scale * 0.08f, rx - lx, Math.Max(2f, scale * 0.08f));
+                }
+            }
+            else
+            {
+                float px = seg.Sx1 + seg.Sw1 * sideX;
+                float py = seg.Sy1;
+                if (kind == PropKind.NeonPillar)
+                {
+                    float pw = Math.Max(3f, scale * 0.22f), ph = scale * 1.55f;
+                    using (var body = new SolidBrush(Color.FromArgb(28, 32, 52)))
+                    using (var glow = new SolidBrush(seg.LightStripe ? Color.Cyan : Color.Magenta))
+                    {
+                        g.FillRectangle(body, px - pw * 0.5f, py - ph, pw, ph);
+                        g.FillRectangle(glow, px - pw * 0.2f, py - ph * 0.92f, Math.Max(1.5f, pw * 0.4f), ph * 0.78f);
+                    }
+                }
+                else if (kind == PropKind.Rock)
+                {
+                    float rw = scale * 0.9f, rh = scale * 0.75f;
+                    using (var rock = new SolidBrush(Color.FromArgb(128, 64, 38)))
+                        g.FillPolygon(rock, new[] { new PointF(px - rw * 0.5f, py), new PointF(px - rw * 0.2f, py - rh), new PointF(px + rw * 0.35f, py - rh * 0.7f), new PointF(px + rw * 0.5f, py) });
+                }
+                else if (kind == PropKind.PalmOrPine)
+                {
+                    float tw = scale * 0.85f, th = scale * 1.45f;
+                    using (var trunk = new SolidBrush(Color.FromArgb(85, 58, 42)))
+                    using (var pine = new SolidBrush(Color.FromArgb(28, 86, 62)))
+                    using (var snow = new SolidBrush(Color.FromArgb(230, 244, 255)))
+                    {
+                        g.FillRectangle(trunk, px - tw * 0.1f, py - th * 0.3f, tw * 0.2f, th * 0.3f);
+                        g.FillPolygon(pine, new[] { new PointF(px, py - th), new PointF(px - tw * 0.5f, py - th * 0.25f), new PointF(px + tw * 0.5f, py - th * 0.25f) });
+                        g.FillPolygon(snow, new[] { new PointF(px, py - th), new PointF(px - tw * 0.22f, py - th * 0.68f), new PointF(px + tw * 0.22f, py - th * 0.68f) });
+                    }
+                }
+            }
+
+            g.Restore(state);
+        }
+
+        private void DrawCarSprite(Graphics g, float cx, float bottomY, float carW, Racer r, bool isLocal)
+        {
+            float carH = carW * 0.48f;
+            float tilt = r.Steer * carW * 0.06f;
+            float left = cx - carW * 0.5f;
+            float top = bottomY - carH;
+
+            // Sombra en el asfalto
+            using (var shadow = new SolidBrush(Color.FromArgb(125, 0, 0, 0)))
+                g.FillEllipse(shadow, left - carW * 0.06f, bottomY - carH * 0.18f, carW * 1.12f, carH * 0.28f);
+
+            // Ruedas traseras
+            using (var tire = new SolidBrush(Color.FromArgb(18, 20, 24)))
+            {
+                float ww = carW * 0.20f, wh = carH * 0.42f;
+                g.FillRectangle(tire, left + carW * 0.03f, bottomY - wh, ww, wh);
+                g.FillRectangle(tire, left + carW * 0.77f, bottomY - wh, ww, wh);
+            }
+
+            // Chasis principal
+            Color mainCol = r.StunTimer > 0f && ((int)(_raceTime * 16) % 2 == 0) ? Color.Cyan : r.BodyColor;
+            using (var body = new SolidBrush(mainCol))
+            using (var dark = new SolidBrush(Color.FromArgb(24, 28, 38)))
+            using (var glass = new SolidBrush(Color.FromArgb(185, 22, 34, 52)))
+            using (var tail = new SolidBrush(Color.FromArgb(255, 35, 45)))
+            {
+                // Parte baja ancha
+                g.FillPolygon(body, new[]
+                {
+                    new PointF(left + carW * 0.04f, bottomY - carH * 0.18f),
+                    new PointF(left + carW * 0.96f, bottomY - carH * 0.18f),
+                    new PointF(left + carW * 0.88f + tilt, top + carH * 0.36f),
+                    new PointF(left + carW * 0.12f + tilt, top + carH * 0.36f)
+                });
+
+                // Cabina superior
+                g.FillPolygon(glass, new[]
+                {
+                    new PointF(left + carW * 0.18f + tilt, top + carH * 0.38f),
+                    new PointF(left + carW * 0.82f + tilt, top + carH * 0.38f),
+                    new PointF(left + carW * 0.70f + tilt * 1.3f, top + carH * 0.05f),
+                    new PointF(left + carW * 0.30f + tilt * 1.3f, top + carH * 0.05f)
+                });
+
+                // Difusor trasero y alerón
+                g.FillRectangle(dark, left + carW * 0.22f, bottomY - carH * 0.28f, carW * 0.56f, carH * 0.16f);
+                g.FillRectangle(dark, left + carW * 0.08f + tilt, top + carH * 0.24f, carW * 0.84f, Math.Max(3f, carH * 0.11f));
+
+                // Luces traseras LED
+                g.FillRectangle(tail, left + carW * 0.11f + tilt * 0.4f, top + carH * 0.46f, carW * 0.20f, Math.Max(2f, carH * 0.12f));
+                g.FillRectangle(tail, left + carW * 0.69f + tilt * 0.4f, top + carH * 0.46f, carW * 0.20f, Math.Max(2f, carH * 0.12f));
+            }
+
+            // Llamas de Nitro
+            if (r.Boosting)
+            {
+                float fl = carH * (0.28f + (float)_rng.NextDouble() * 0.22f);
+                using (var flame = new SolidBrush(Color.FromArgb(220, 0, 235, 255)))
+                using (var core = new SolidBrush(Color.White))
+                {
+                    g.FillEllipse(flame, left + carW * 0.26f, bottomY - carH * 0.24f, carW * 0.14f, fl);
+                    g.FillEllipse(flame, left + carW * 0.60f, bottomY - carH * 0.24f, carW * 0.14f, fl);
+                    g.FillEllipse(core, left + carW * 0.29f, bottomY - carH * 0.22f, carW * 0.08f, fl * 0.6f);
+                    g.FillEllipse(core, left + carW * 0.63f, bottomY - carH * 0.22f, carW * 0.08f, fl * 0.6f);
+                }
+            }
+
+            // Chispas de derrape
+            if (r.Drifting)
+            {
+                using (var spark = new SolidBrush(Color.Gold))
+                {
+                    for (int s = 0; s < 4; s++)
+                    {
+                        float sx = left + (s < 2 ? carW * 0.06f : carW * 0.86f) + (float)(_rng.NextDouble() * 14 - 7);
+                        float sy = bottomY - (float)(_rng.NextDouble() * 12);
+                        g.FillEllipse(spark, sx, sy, 5, 5);
+                    }
+                }
+            }
+
+            // Etiqueta sobre rivales cercanos (destacando en verde a humanos online)
+            if (!isLocal && carW > 34f)
+            {
+                using (var f = new Font("Consolas", Math.Max(7f, Math.Min(11f, carW * 0.09f)), FontStyle.Bold))
+                {
+                    string tag = $"#{r.Rank} {r.Name}";
+                    var fmt = new StringFormat { Alignment = StringAlignment.Center };
+                    Brush col = !r.IsBot ? Brushes.Lime : Brushes.White;
+                    g.DrawString(tag, f, Brushes.Black, cx + 1, top - f.Height - 1, fmt);
+                    g.DrawString(tag, f, col, cx, top - f.Height - 2, fmt);
+                }
+            }
+        }
+
+        private static void FillQuad(Graphics g, Color col, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4)
+        {
+            using (var br = new SolidBrush(col))
+                g.FillPolygon(br, new[] { new PointF(x1, y1), new PointF(x2, y2), new PointF(x3, y3), new PointF(x4, y4) });
+        }
+
+        // =====================================================================
+        // MENÚ INTERACTIVO, HUD DE CARRERA, MINIMAPA Y RESULTADOS
+        // =====================================================================
+        private void DrawMainMenu(Graphics g, int w, int h)
+        {
+            using (var dim = new SolidBrush(Color.FromArgb(185, 8, 10, 20)))
+                g.FillRectangle(dim, 0, 0, w, h);
+
+            int panelW = 540, px = (w - panelW) / 2, py = (int)(h * 0.24f);
+
+            using (var fTitle = new Font("Consolas", 36, FontStyle.Bold))
+            using (var fSub = new Font("Consolas", 12, FontStyle.Bold))
+            using (var fBtn = new Font("Consolas", 12, FontStyle.Bold))
+            using (var fSmall = new Font("Consolas", 10))
+            {
+                var center = new StringFormat { Alignment = StringAlignment.Center };
+                g.DrawString("APEX HORIZON 12", fTitle, Brushes.Cyan, w / 2f, h * 0.07f, center);
+                g.DrawString("CARRERAS PSEUDO-3D  |  12 PILOTOS / BOTS  |  SOLO & ONLINE", fSub, Brushes.White, w / 2f, h * 0.16f, center);
+
+                // Selectores de Modo, Circuito y Coche
+                DrawSelectorRow(g, px, py, panelW, "MODO DE JUEGO [Q/E]", GameCatalog.ModeNames[(int)_selectedMode], out _rModePrev, out _rModeNext, fSmall, fBtn);
+                DrawSelectorRow(g, px, py + 66, panelW, "CIRCUITO [A/D]", GameCatalog.TrackNames[(int)_selectedTrack], out _rTrackPrev, out _rTrackNext, fSmall, fBtn);
+                var car = GameCatalog.Cars[(int)_selectedCar];
+                DrawSelectorRow(g, px, py + 132, panelW, "VEHÍCULO [Z/C]", $"{car.Name}  —  {car.Tagline}", out _rCarPrev, out _rCarNext, fSmall, fBtn);
+
+                // Botones de inicio
+                int btnY = py + 212;
+                _btnSolo = new Rectangle(px, btnY, panelW, 46);
+                _btnHost = new Rectangle(px, btnY + 56, panelW, 46);
+                _btnJoin = new Rectangle(px, btnY + 112, panelW, 46);
+
+                DrawButton(g, _btnSolo, "[1] JUGAR SOLO (12 PILOTOS)", Color.FromArgb(20, 95, 130), fBtn);
+                DrawButton(g, _btnHost, "[2] CREAR PARTIDA ONLINE (HOST + BOTS)", Color.FromArgb(22, 120, 82), fBtn);
+                DrawButton(g, _btnJoin, "[3] UNIRSE A CARRERA ONLINE (IP)", Color.FromArgb(105, 52, 140), fBtn);
+
+                g.DrawString("CONTROLES: WASD/Flechas: Conducir | ESPACIO: Derrapar | SHIFT/E: Nitro | F: Pulso EMP (Modo Caos) | ESC: Pausa",
+                    fSmall, Brushes.LightGray, w / 2f, h - 38, center);
+
+                if (_bannerTimer > 0f && !string.IsNullOrEmpty(_bannerText))
+                    g.DrawString(_bannerText, fSub, Brushes.Orange, w / 2f, h - 64, center);
+            }
+        }
+
+        private static void DrawSelectorRow(Graphics g, int x, int y, int w, string label, string value, out Rectangle prev, out Rectangle next, Font fLbl, Font fVal)
+        {
+            prev = new Rectangle(x, y + 18, 42, 36);
+            next = new Rectangle(x + w - 42, y + 18, 42, 36);
+            var mid = new Rectangle(x + 48, y + 18, w - 96, 36);
+
+            g.DrawString(label, fLbl, Brushes.Cyan, x, y);
+            using (var bg = new SolidBrush(Color.FromArgb(30, 36, 52)))
+            using (var pen = new Pen(Color.FromArgb(85, 105, 135), 1.5f))
+            {
+                g.FillRectangle(bg, mid); g.DrawRectangle(pen, mid);
+                g.FillRectangle(bg, prev); g.DrawRectangle(pen, prev);
+                g.FillRectangle(bg, next); g.DrawRectangle(pen, next);
+            }
+            var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("<", fVal, Brushes.Cyan, prev, c);
+            g.DrawString(">", fVal, Brushes.Cyan, next, c);
+            g.DrawString(value, fVal, Brushes.White, mid, c);
+        }
+
+        private static void DrawButton(Graphics g, Rectangle r, string text, Color fill, Font f)
+        {
+            using (var br = new SolidBrush(fill))
+            using (var pen = new Pen(Color.Cyan, 2))
+            {
+                g.FillRectangle(br, r);
+                g.DrawRectangle(pen, r);
+                var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString(text, f, Brushes.White, r, c);
+            }
+        }
+
+        private void DrawHud(Graphics g, int w, int h, Racer me)
+        {
+            using (var bg = new SolidBrush(Color.FromArgb(160, 10, 14, 24)))
+            using (var fBig = new Font("Consolas", 28, FontStyle.Bold))
+            using (var fMed = new Font("Consolas", 13, FontStyle.Bold))
+            using (var fSm = new Font("Consolas", 10, FontStyle.Bold))
+            {
+                // Posición y Vuelta (arriba izquierda)
+                g.FillRectangle(bg, 16, 14, 295, _net.Role == NetRole.Solo ? 86 : 110);
+                g.DrawString($"{me.Rank}º", fBig, me.Rank <= 3 ? Brushes.Gold : Brushes.White, 26, 18);
+                g.DrawString($"/ {TotalRacers}", fMed, Brushes.LightGray, 98, 34);
+
+                string lapText = _selectedMode == RaceMode.Elimination
+                    ? $"ELIM. EN: {Math.Max(0, _elimTimer):0.0}s"
+                    : $"VUELTA {Math.Min(_totalLaps, GetLap(me.Z))}/{_totalLaps}";
+                g.DrawString(lapText, fMed, _selectedMode == RaceMode.Elimination ? Brushes.OrangeRed : Brushes.Cyan, 154, 26);
+                g.DrawString($"TIEMPO: {FormatTime(_raceTime)}  |  {(int)_fps} FPS", fSm, Brushes.LightGray, 26, 72);
+
+                if (_net.Role != NetRole.Solo)
+                {
+                    int humans = 0;
+                    for (int i = 0; i < TotalRacers; i++) if (!_racers[i].IsBot) humans++;
+                    string tag = _net.Role == NetRole.Host ? $"HOST {_net.AddressDisplay}" : $"ONLINE {_net.AddressDisplay}";
+                    g.DrawString($"{tag} ({humans}H/{TotalRacers - humans}B)", fSm, Brushes.LimeGreen, 26, 92);
+                }
+
+                // Clasificación en directo (izquierda)
+                int boardY = _net.Role == NetRole.Solo ? 110 : 134;
+                g.FillRectangle(bg, 16, boardY, 215, TotalRacers * 20 + 12);
+                for (int i = 0; i < _standings.Count; i++)
+                {
+                    var r = _standings[i];
+                    Brush col = !r.Alive ? Brushes.DimGray : (r.SlotId == me.SlotId ? Brushes.Cyan : (!r.IsBot ? Brushes.Lime : Brushes.White));
+                    string status = !r.Alive ? "OUT" : (r.Finished ? "FIN" : $"{r.Rank,2}.");
+                    g.DrawString($"{status} {r.Name}", fSm, col, 24, boardY + 6 + i * 20);
+                }
+
+                // Velocímetro, Nitro y EMP (abajo derecha)
+                int dashH = _selectedMode == RaceMode.ChaosTurbo ? 114 : 92;
+                g.FillRectangle(bg, w - 280, h - dashH - 16, 264, dashH);
+                int kmh = (int)(me.Speed / 40f);
+                g.DrawString($"{kmh,3} KM/H", fBig, me.Boosting ? Brushes.Cyan : Brushes.White, w - 268, h - dashH - 8);
+                DrawBar(g, w - 268, h - 54, 240, 16, me.Nitro / 100f, Color.DeepSkyBlue, "NITRO [SHIFT]", fSm);
+                if (_selectedMode == RaceMode.ChaosTurbo)
+                    DrawBar(g, w - 268, h - 32, 240, 14, me.EmpCharge / 100f, me.EmpCharge >= 100f ? Color.Magenta : Color.MediumPurple,
+                        me.EmpCharge >= 100f ? "PULSO EMP LISTO [F]" : "CARGANDO EMP...", fSm);
+
+                // Cuenta atrás 3-2-1
+                if (_phase == RacePhase.Countdown)
+                {
+                    using (var fCount = new Font("Consolas", 68, FontStyle.Bold))
+                    {
+                        string txt = _countdownTimer > 0.4f ? Math.Ceiling(_countdownTimer).ToString("0") : "¡YA!";
+                        var c = new StringFormat { Alignment = StringAlignment.Center };
+                        g.DrawString(txt, fCount, Brushes.Black, w / 2f + 3, h * 0.28f + 3, c);
+                        g.DrawString(txt, fCount, Brushes.Gold, w / 2f, h * 0.28f, c);
+                    }
+                }
+
+                // Banner central
+                if (_bannerTimer > 0f && !string.IsNullOrEmpty(_bannerText))
+                {
+                    var sz = g.MeasureString(_bannerText, fMed);
+                    float bx = (w - sz.Width) * 0.5f;
+                    g.FillRectangle(bg, bx - 16, 22, sz.Width + 32, sz.Height + 12);
+                    g.DrawString(_bannerText, fMed, Brushes.Cyan, bx, 28);
+                }
+
+                // Aviso de espectador si te eliminaron
+                if (!me.Alive && _phase == RacePhase.Racing)
+                {
+                    var c = new StringFormat { Alignment = StringAlignment.Center };
+                    g.DrawString("HAS SIDO ELIMINADO — ESPECTANDO AL LÍDER", fMed, Brushes.OrangeRed, w / 2f, h * 0.16f, c);
+                }
+            }
+        }
+
+        private void DrawMinimap(Graphics g, int w, int h, int localSlot)
+        {
+            int size = 148, ox = w - size - 20, oy = 16;
+            using (var bg = new SolidBrush(Color.FromArgb(170, 8, 12, 22)))
+            using (var trackPen = new Pen(Color.FromArgb(145, 195, 220), 4f))
+            {
+                g.FillRectangle(bg, ox - 8, oy - 8, size + 16, size + 16);
+                var pts = new PointF[_track.MinimapPoints.Length];
+                for (int i = 0; i < pts.Length; i++)
+                    pts[i] = new PointF(ox + _track.MinimapPoints[i].X * size, oy + _track.MinimapPoints[i].Y * size);
+                g.DrawClosedCurve(trackPen, pts);
+
+                // Línea de meta
+                g.FillEllipse(Brushes.White, pts[0].X - 4, pts[0].Y - 4, 8, 8);
+
+                // Los 12 pilotos en el minimapa
+                for (int i = 0; i < TotalRacers; i++)
+                {
+                    var r = _racers[i];
+                    if (!r.Alive) continue;
+                    int segIdx = (int)(Wrap(r.Z, _track.TrackLength) / TrackData.SegmentLength) % pts.Length;
+                    var p = pts[segIdx];
+                    Brush b = i == localSlot ? Brushes.Cyan : (!r.IsBot ? Brushes.Lime : Brushes.OrangeRed);
+                    float rad = i == localSlot ? 4.5f : 3f;
+                    g.FillEllipse(b, p.X - rad, p.Y - rad, rad * 2, rad * 2);
+                }
+            }
+        }
+
+        private void DrawPauseOverlay(Graphics g, int w, int h)
+        {
+            using (var dim = new SolidBrush(Color.FromArgb(180, 6, 8, 14)))
+            using (var fTitle = new Font("Consolas", 34, FontStyle.Bold))
+            using (var fSub = new Font("Consolas", 13, FontStyle.Bold))
+            {
+                g.FillRectangle(dim, 0, 0, w, h);
+                var c = new StringFormat { Alignment = StringAlignment.Center };
+                g.DrawString("PAUSA", fTitle, Brushes.Gold, w / 2f, h * 0.34f, c);
+                string extra = _net.Role != NetRole.Client ? "  |  [R] Reiniciar Carrera" : "";
+                g.DrawString($"[ESC / CLIC] Reanudar{extra}  |  [M] Menú Principal", fSub, Brushes.White, w / 2f, h * 0.48f, c);
+            }
+        }
+
+        private void DrawFinishOverlay(Graphics g, int w, int h)
+        {
+            using (var dim = new SolidBrush(Color.FromArgb(200, 6, 8, 16)))
+            using (var fTitle = new Font("Consolas", 32, FontStyle.Bold))
+            using (var fRow = new Font("Consolas", 12, FontStyle.Bold))
+            {
+                g.FillRectangle(dim, 0, 0, w, h);
+                var c = new StringFormat { Alignment = StringAlignment.Center };
+                g.DrawString("RESULTADOS FINALES", fTitle, Brushes.Gold, w / 2f, h * 0.10f, c);
+
+                int startY = (int)(h * 0.22f);
+                for (int i = 0; i < _standings.Count; i++)
+                {
+                    var r = _standings[i];
+                    string timeStr = !r.Alive ? "ELIMINADO" : (r.Finished ? FormatTime(r.FinishTime) : "EN PISTA");
+                    string line = $"{r.Rank,2}º   {r.Name,-14}   {GameCatalog.Cars[(int)r.CarClass].Name,-14}   {timeStr}";
+                    Brush col = r.SlotId == Math.Max(0, _net.LocalSlot) ? Brushes.Cyan : (i == 0 ? Brushes.Gold : Brushes.White);
+                    g.DrawString(line, fRow, col, w / 2f, startY + i * 28, c);
+                }
+
+                string cta = _net.Role != NetRole.Client ? "[ENTER] REVANCHA   |   [M] MENÚ PRINCIPAL" : "ESPERANDO AL HOST   |   [M] SALIR AL MENÚ";
+                g.DrawString(cta, fRow, Brushes.Cyan, w / 2f, h * 0.86f, c);
+            }
+        }
+
+        private static void DrawBar(Graphics g, int x, int y, int w, int h, float ratio, Color col, string label, Font font)
+        {
+            ratio = Math.Max(0f, Math.Min(1f, ratio));
+            using (var back = new SolidBrush(Color.FromArgb(40, 46, 60)))
+            using (var fill = new SolidBrush(col))
+            {
+                g.FillRectangle(back, x, y, w, h);
+                g.FillRectangle(fill, x, y, (int)(w * ratio), h);
+            }
+            if (!string.IsNullOrEmpty(label)) g.DrawString(label, font, Brushes.White, x + 6, y);
+        }
+
+        private static string FormatTime(float sec)
+        {
+            int mins = (int)(sec / 60f);
+            float rem = sec - mins * 60f;
+            return $"{mins:00}:{rem:00.0}";
+        }
+    }
+}
