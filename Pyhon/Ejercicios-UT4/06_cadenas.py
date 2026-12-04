@@ -313,24 +313,30 @@ print(frase[::-1])
 frase = input("Introduce una frase: ")
 vocal = input("Introduce una vocal: ").strip().lower()
 
-if len(vocal) == 1 and vocal in "aeiou":
-    print(frase.replace(vocal, vocal.upper()))
-else:
-    print("Eso no es una vocal.")
+print(frase.replace(vocal, vocal.upper()))
+
 
 
 
 #Ejercicio 6
 #Escribir un programa que pregunte el correo electrónico del usuario en la consola y muestre por pantalla 
 #otro correo electrónico con el mismo nombre (la parte delante de la arroba @) pero con dominio avellaneda.es.
+correo = input("Introduce tu correo electrónico: ").strip()
+partes = correo.split("@")
 
+if len(partes) == 2 and partes[0] and partes[1]:
+    nombre = partes[0]
+    print(f"{nombre}@avellaneda.es")
+else:
+    print("Correo no válido.")
 
 
 
 #Ejercicio 7
 #Escribir un programa que pregunte por consola el precio de un producto en euros con dos decimales y 
 #muestre por pantalla el número de euros y el número de céntimos del precio introducido.
-
+euros, centimos = input("Precio (ej. 12.05): ").split(".")
+print(euros, "euros y", centimos, "céntimos")
 
 
 
@@ -339,13 +345,33 @@ else:
 #Si son iguales, mostrará un mensaje con el número total de caracteres de la cadena distintos a dicho carácter. 
 #En caso contrario, mostrará un mensaje con el número total de caracteres de la cadena iguales al carácter inicial 
 #y al carácter final (sin incluirlos).
+# Ejercicio 8
+cadena = input("Escribe una cadena: ")
 
+if cadena == "":
+    print("No has escrito nada.")
+else:
+    primero = cadena[0]
+    ultimo = cadena[-1]
+
+    if primero == ultimo:
+        total = len(cadena) - cadena.count(primero)
+        print("Caracteres distintos a", primero, ":", total)
+    else:
+        interior = cadena[1:-1]
+        total = interior.count(primero) + interior.count(ultimo)
+        print("Caracteres interiores iguales a", primero, "o a", ultimo, ":", total)
 
 
 
 #Ejercicio 9
 #Utiliza los métodos split() y join() para sustituir el nombre de la cadena "Mi nombre es minombre" (pon tu nombre)
+cadena = "Mi nombre es minombre"
 
+palabras = cadena.split("minombre")
+resultado = "Daniel".join(palabras)
+
+print(resultado)
 
 
 
