@@ -201,7 +201,14 @@ public class App {
     }
 
     public static void actualizarFechaCarrera(Connection con, int id, Date nuevaFecha) {
-        //String sql = "UPDATE carrera SET fecha_carrera = ? WHERE id_carrera = "
+        String sql = "UPDATE carrera SET fecha_carrera = ? WHERE id_carrera = ?";
+        try (PreparedStatement ps = con.prepareStatement(sql)) {
+            ps.setDate(1, nuevaFecha);
+            ps.setInt(2, id);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
     }
 
 }
