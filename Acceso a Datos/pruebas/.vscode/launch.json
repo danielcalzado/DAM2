@@ -9,6 +9,20 @@
             "name": "App",
             "request": "launch",
             "mainClass": "App",
+            "projectName": "pruebas_a03011d6"
+        },
+        {
+            "type": "java",
+            "name": "Compras2025",
+            "request": "launch",
+            "mainClass": "Compras2025",
+            "projectName": "pruebas_a03011d6"
+        },
+        {
+            "type": "java",
+            "name": "App",
+            "request": "launch",
+            "mainClass": "App",
             "projectName": "pruebas_3c956b26"
         },
         {

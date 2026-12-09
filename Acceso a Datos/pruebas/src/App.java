@@ -4,7 +4,7 @@ import java.util.Scanner;
 public class App {
     public static void main(String[] args) throws Exception {
 
-        try (Connection con = DriverManager.getConnection("jdbc:mysql://10.189.138.232/carreras", "root", "");
+        try (Connection con = DriverManager.getConnection("jdbc:mysql://localhost/carreras", "root", "");
             Scanner sc = new Scanner(System.in)) {
                 
             int opcion;
