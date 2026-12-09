@@ -1,11 +1,10 @@
 import java.sql.*;
-import java.util.InputMismatchException;
 import java.util.Scanner;
 
 public class App {
     public static void main(String[] args) throws Exception {
 
-        try (Connection con = DriverManager.getConnection("jdbc:mysql://127.0.0.1/carreras", "root", "");
+        try (Connection con = DriverManager.getConnection("jdbc:mysql://10.189.138.232/carreras", "root", "");
             Scanner sc = new Scanner(System.in)) {
                 
             int opcion;
@@ -202,7 +201,7 @@ public class App {
     }
 
     public static void actualizarFechaCarrera(Connection con, int id, Date nuevaFecha) {
-        String sql = "UPDATE carrera SET fecha_carrera = ? WHERE id_carrera = "
+        //String sql = "UPDATE carrera SET fecha_carrera = ? WHERE id_carrera = "
     }
 
 }
