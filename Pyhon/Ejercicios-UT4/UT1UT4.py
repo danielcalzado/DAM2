@@ -81,5 +81,3 @@ def contar_vocales_recursiva(cadena):
 
 print(contar_vocales("hola"))
 print(contar_vocales_recursiva("hola"))
-
-

@@ -1,0 +1,15 @@
+1;Davolio;Nancy;Representante de Ventas;5467
+2;Fuller;Andrew;Vicepresidente de Ventas;3457
+3;Leverling;Janet;Representante de Ventas;3355
+4;Peacock;Margaret;Representante de Ventas;5176
+5;Buchanan;Steven;Gerente de Ventas;3453
+6;Suyama;Michael;Representante de Ventas;428
+7;King;Robert;Representante de Ventas;465
+8;Callahan;Laura;Coordinador Interno de Ventas;2344
+9;Dodsworth;Anne;Representante de Ventas;452
+10;Hellstern;Albert;Director de Empresa;7559
+11;Smith;Tim;Encargado del Correo;6261
+12;Patterson;Caroline;Recepcionista;1411
+13;Brid;Justin;Director de Marketing ;377
+14;Martin;Xavier;Asociado de Marketing ;380
+15;Pereira;Laurent;Especialista en Publicidad;376
